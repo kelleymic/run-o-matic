@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- Works fully offline. Network access is limited to this allowlist and is only used when
      "Online features" is switched on in Settings (map tiles, weather, elevation, places, routing, Strava). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https://tile.openstreetmap.org https://*.tile.opentopomap.org; connect-src https://api.open-meteo.com https://archive-api.open-meteo.com https://air-quality-api.open-meteo.com https://api-bdc.io https://api.bigdatacloud.net https://overpass-api.de https://routing.openstreetmap.de https://www.strava.com;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https://tile.openstreetmap.org https://*.tile.opentopomap.org; connect-src https://tile.openstreetmap.org https://api.open-meteo.com https://archive-api.open-meteo.com https://air-quality-api.open-meteo.com https://api-bdc.io https://api.bigdatacloud.net https://overpass-api.de https://routing.openstreetmap.de https://www.strava.com;">
 <title>Run-o-matic</title>
 <script>
   // Pick the UI before first paint: modern by default, retro if chosen last time.
@@ -1764,7 +1764,7 @@ const mapBox = (id, cls, label) => `<div class="crt mapwrap"><canvas id="${id}" 
 
 // Free, key-less tile sources. "Auto" restyles OpenStreetMap with a canvas filter to suit the look.
 const TILESETS = {
-  streets: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19, attr: '© OpenStreetMap contributors' },
+  streets: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', osm: true, max: 19, attr: '© OpenStreetMap contributors' },
   topo: { url: 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', subs: 'abc', max: 17, attr: '© OpenStreetMap contributors, SRTM · © OpenTopoMap (CC-BY-SA)' },
 };
 const tileset = () => TILESETS[S.set.mapStyle] || TILESETS.streets;
@@ -1775,13 +1775,31 @@ function tileFilter() {
 }
 const tileCache = new Map();
 let tileRaf = 0;
-function tileImg(url) {
+// OpenStreetMap refuses requests that don't say where they come from. A web page is identified by its
+// Referer, but a page opened straight from disk has none, so there we name the app in a header instead
+// (https://wiki.openstreetmap.org/wiki/Referer). Images can't carry headers, hence fetch.
+const NO_REFERER = !/^https?:$/.test(location.protocol);
+const TILE_RETRY_MS = 15000;
+async function fetchTile(im, url) {
+  try {
+    const r = await fetch(url, { headers: { 'X-Requested-With': 'Run-O-Matic' } });
+    if (!r.ok) throw new Error(`tile server answered ${r.status}`);
+    const src = URL.createObjectURL(await r.blob());
+    const free = () => URL.revokeObjectURL(src);
+    im.addEventListener('load', free, { once: true });
+    im.addEventListener('error', free, { once: true });
+    im.src = src;
+  } catch (e) { im.onerror(); }
+}
+function tileImg(url, osm) {
   let im = tileCache.get(url);
+  if (im && im._err && Date.now() - im._err > TILE_RETRY_MS) { tileCache.delete(url); im = null; }
   if (!im) {
     im = new Image();
+    im.referrerPolicy = 'strict-origin-when-cross-origin';
     im.onload = () => { im._ok = true; if (!tileRaf) tileRaf = requestAnimationFrame(() => { tileRaf = 0; $$('canvas.map').forEach(renderChart); }); };
-    im.onerror = () => { im._err = true; };
-    im.src = url;
+    im.onerror = () => { im._err = Date.now(); };
+    if (osm && NO_REFERER) fetchTile(im, url); else im.src = url;
     tileCache.set(url, im);
     if (tileCache.size > 800) tileCache.delete(tileCache.keys().next().value);
   }
@@ -1801,7 +1819,7 @@ function drawTiles(g, v) {
   for (let ty = Math.max(0, ty0); ty <= Math.min(n - 1, ty1); ty++) for (let tx = tx0; tx <= tx1; tx++) {
     const x = ((tx % n) + n) % n;
     const sx = (tx * 256 / n - v.cx) * v.scale + v.w / 2, sy = (ty * 256 / n - v.cy) * v.scale + v.h / 2;
-    const im = tileImg(url(z, x, ty));
+    const im = tileImg(url(z, x, ty), ts.osm);
     if (im._ok) { g.drawImage(im, sx, sy, size + 0.6, size + 0.6); any = true; continue; }
     if (z > 0) {                                   // while loading, stretch the parent tile if we already have it
       const p = tileCache.get(url(z - 1, x >> 1, ty >> 1));

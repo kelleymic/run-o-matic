@@ -10,5 +10,4 @@ Map tiles, weather, elevation, places, routing and Strava need the network. They
 
 ## Known issues
 
-- The map does not load for some setups. This is still to be investigated and fixed.
 - The Strava connection is coded but has not been tested.
