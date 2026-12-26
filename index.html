@@ -410,7 +410,7 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
 & body.has-data[data-layout="side"] .topbar{padding-left:max(16px,calc(50% - 704px)); padding-right:max(16px,calc(50% - 704px))}
 & body.has-data[data-layout="side"] main{max-width:1440px; display:grid; grid-template-columns:310px minmax(0,1fr); gap:0 16px; align-items:start}
 & body.has-data[data-layout="side"] main > *{grid-column:2; min-width:0}
-& body.has-data[data-layout="side"] #side{grid-column:1; grid-row:1 / span 4; position:sticky; top:calc(var(--bar,56px) + 14px); max-height:calc(100vh - var(--bar,56px) - 28px); overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:14px}
+& body.has-data[data-layout="side"] #side{grid-column:1; grid-row:1 / span 6; position:sticky; top:calc(var(--bar,56px) + 14px); max-height:calc(100vh - var(--bar,56px) - 28px); overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:14px}
 #side td, #side th{padding:7px 8px}
 #side td:first-child, #side th:first-child{padding-left:14px}
 #side td.wrap{min-width:0; overflow-wrap:anywhere}
@@ -435,6 +435,10 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
 .rangebar label{white-space:nowrap}
 :root[data-ui="modern"] .rangebar{color:var(--muted); order:5}
 :root[data-ui="retro"] .rangebar{background:var(--gray); padding:8px 12px; margin:0 0 24px; border:2px solid; border-color:#fff #404040 #404040 #fff}
+.keepbar{display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin:0 0 16px; padding:10px 14px; font-size:13px}
+:root[data-ui="modern"] .keepbar{background:var(--accent-soft); border-radius:12px}
+:root[data-ui="retro"] .keepbar{background:var(--yel); color:#000; border:2px solid #000}
+:root #savedBody > *{grid-column:1/-1; margin:0}
 .titlebar .t{flex:1}
 .titlebar .fullbtn{flex:none; padding:1px 8px; font-size:11px; font-weight:500}
 :root[data-ui="modern"] .titlebar .fullbtn{color:var(--muted)}
@@ -462,7 +466,7 @@ body.has-full{overflow:hidden}
   <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg></span>Run-o-matic</div>
   <nav class="tabs" id="mainNav" aria-label="Pages"></nav>
   <div class="right">
-    <button class="btn small go data-only" type="button" data-action="openfiles">Open files…</button>
+    <button class="btn small go data-only" type="button" data-action="openfiles" title="Add run files to the ones already here">Add runs…</button>
     <label class="small-label data-only">Layout <select class="field" id="layoutSel"><option value="tabs">A: Tabs</option><option value="fold">B: Collapsing</option><option value="side">C: Side list</option></select></label>
     <button class="btn ghost small" type="button" data-action="ui" title="Switch to the 90s retro look">Retro mode</button>
   </div>
@@ -491,6 +495,10 @@ body.has-full{overflow:hidden}
         <span><label id="uLab">Units</label><span class="seg" role="group" aria-labelledby="uLab">
           <button class="btn" type="button" data-unit="mi">Miles</button><button class="btn" type="button" data-unit="km">Kilometers</button>
         </span></span>
+        <details class="settings" id="savedBox" open>
+          <summary>Your runs in this browser</summary>
+          <div class="setgrid" id="savedBody"></div>
+        </details>
         <details class="settings" id="settings">
           <summary>Settings — heart rate, threshold pace, weight, goals</summary>
           <div class="setgrid">
@@ -520,6 +528,11 @@ body.has-full{overflow:hidden}
     </div>
   </section>
 
+  <div class="keepbar" id="keepBar" hidden>
+    <span>Keep these runs in this browser, so they open by themselves next time and you only add new ones?</span>
+    <span class="keepbtns"><button class="btn small go" type="button" data-keep="yes">Keep them</button> <button class="btn small" type="button" data-keep="no">Not now</button></span>
+  </div>
+  <input type="file" id="fileNew" multiple accept=".gpx,.tcx,.fit,.csv,.zip,.gz" hidden aria-label="Files to start over with">
   <aside id="side" class="modern-only" aria-label="Runs" hidden></aside>
   <div id="results"></div>
 </main>
@@ -567,6 +580,7 @@ const S = {
   skipped: 0, failed: 0, label: '', prof: {}, obsMaxHR: null, estThr: null,
   sel: null, hoverX: null, weekMetric: 'dist', splitTab: 'splits', sortKey: 'date', sortDir: -1, showAll: false, odo: 0,
   layout: LS.get('rom-layout', 'tabs'), folds: LS.get('rom-folds', {}), tab: 'runs', runTab: 'overview', settingsOpen: false, scroll: {}, lastKey: null,
+  removed: [], savedAt: null,
   all: [], range: { mode: 'all', from: null, to: null }, full: null, fullY: 0,   // all = every loaded run; runs = those inside the date range
 };
 const tx = (retro, modern) => S.ui === 'retro' ? retro : modern;
@@ -648,6 +662,17 @@ const IDB = (() => {
     get: k => run('readonly', s => s.get(k)).catch(() => undefined),
     set: (k, v) => run('readwrite', s => s.put(v, k)).catch(() => {}),
     del: k => run('readwrite', s => s.delete(k)).catch(() => {}),
+    // These two report failures, because losing saved runs silently would be worse than an error message.
+    all: prefix => run('readonly', s => s.getAll(IDBKeyRange.bound(prefix, prefix + '\uffff'))),
+    write: async (puts, dels = []) => {
+      const db = await open();
+      return new Promise((res, rej) => {
+        const t = db.transaction('kv', 'readwrite'), st = t.objectStore('kv');
+        for (const k of dels) st.delete(k);
+        for (const [k, v] of puts) st.put(v, k);
+        t.oncomplete = () => res(); t.onabort = t.onerror = () => rej(t.error || new Error('The browser refused to save.'));
+      });
+    },
   };
 })();
 
@@ -2074,6 +2099,7 @@ function render() {
   renderRange();
   renderNav();
   renderSide();
+  renderSaved();
   if (!S.view) { out.innerHTML = ''; return; }
   if (S.view === 'plan') {
     out.innerHTML = planHTML();
@@ -2299,6 +2325,8 @@ function goPage(k) {
   S.settingsOpen = true; S.full = null;
   applyFull();
   renderRange();
+  renderSaved();
+  renderStravaBox();
   $('#settings').open = true;
   renderNav();
   scrollTo(0, 0);
@@ -2348,7 +2376,8 @@ function runHTML(A) {
     <div class="rpe"><label for="rpe">Perceived exertion</label>
       <input type="range" id="rpe" min="0" max="10" step="1" value="${rpe}" aria-describedby="rpeHelp">
       <output id="rpeOut" for="rpe">${rpeText(rpe)}</output>
-      <span id="rpeHelp" class="note" style="margin:0">${A.hist ? 'Saved in this browser.' : 'No heart rate in this file, so this sets the relative effort.'}</span></div>`,
+      <span id="rpeHelp" class="note" style="margin:0">${A.hist ? 'Saved in this browser.' : 'No heart rate in this file, so this sets the relative effort.'}</span></div>
+    ${S.all.length > 1 ? '<div class="actions"><button class="btn small" type="button" data-action="removerun">Remove this run…</button></div>' : ''}`,
     { k: 'overview', bar: 'hot' });
 
   if (A.map.length > 5) h += win(tx('🗺️ ROUTE.MAP', 'Route'), `${mapBox('cMap', 'tall', 'Route map colored by pace')}
@@ -2946,7 +2975,7 @@ async function toggleDEM() {
 function refreshCurrentRun() {
   S.cur = analyzeTrack(S.curParsed);
   const t = S.tracks.find(r => r.key === S.curRun?.key);
-  if (t) { t.asc = S.cur.hasEle ? S.cur.gain : t.asc; t.gapSpeed = S.cur.gapSpeed; }
+  if (t) { t.asc = S.cur.hasEle ? S.cur.gain : t.asc; t.gapSpeed = S.cur.gapSpeed; keepRuns([t]); }
   S.L = analyzeLog();
   render();
 }
@@ -3237,8 +3266,8 @@ async function stravaExchange(pasted) {
   saveStrava();
 }
 const stravaAuthURL = () => `https://www.strava.com/oauth/authorize?client_id=${encodeURIComponent(S.strava.clientId || '')}&response_type=code&redirect_uri=${encodeURIComponent('http://localhost/exchange_token')}&approval_prompt=force&scope=${STRAVA_SCOPE}`;
-async function stravaSync() {
-  setMsg('Syncing with Strava…');
+async function stravaSync({ full = false, quiet = false } = {}) {
+  if (!quiet) setMsg('Syncing with Strava…');
   const shoes = {};
   try {
     const ath = await sapi('/athlete');
@@ -3246,11 +3275,14 @@ async function stravaSync() {
     S.strava.athlete = `${ath.firstname || ''} ${ath.lastname || ''}`.trim();
     saveStrava();
   } catch (e) { if (/rate limit|Couldn|switched off|Not connected/.test(e.message)) throw e; }
+  // After the first time, only ask for what is new (with a week's overlap for late uploads and renames)
+  const old = full ? null : await IDB.get('strava:list');
+  const last = old?.list?.length ? Math.max(...old.list.map(a => Date.parse(a.start))) : 0;
   const all = [];
   for (let page = 1; page <= 60; page++) {
-    const arr = await sapi(`/athlete/activities?per_page=200&page=${page}`);
+    const arr = await sapi(`/athlete/activities?per_page=200&page=${page}${last ? `&after=${Math.floor(last / 1000) - 7 * 86400}` : ''}`);
     all.push(...arr);
-    setMsg(`Syncing with Strava… ${all.length} activities`);
+    if (!quiet) setMsg(`Syncing with Strava… ${all.length} activities`);
     if (arr.length < 200) break;
   }
   const runs = all.filter(a => /run/i.test(a.sport_type || a.type || ''));
@@ -3259,9 +3291,10 @@ async function stravaSync() {
     hr: a.average_heartrate || null, maxhr: a.max_heartrate || null, asc: a.total_elevation_gain ?? null, cad: a.average_cadence ? a.average_cadence * 2 : null,
     gear: shoes[a.gear_id] || '', poly: a.map?.summary_polyline || '',
   }));
-  const saved = { at: Date.now(), list, skipped: all.length - runs.length, athlete: S.strava.athlete };
+  const got = new Set(list.map(a => a.id));
+  const saved = { at: Date.now(), list: [...(old?.list || []).filter(a => !got.has(a.id)), ...list], skipped: old ? old.skipped : all.length - runs.length, athlete: S.strava.athlete };
   await IDB.set('strava:list', saved);
-  await loadStravaList(saved);
+  await loadStravaList(saved, quiet);
 }
 function polyTrk(poly) {
   if (!poly) return null;
@@ -3292,9 +3325,10 @@ async function stravaDetail(id, needAct) {
   }
   return { streams, act };
 }
-async function loadStravaList(saved) {
-  const tracks = [];
+async function loadStravaList(saved, quiet) {
+  const tracks = [], have = new Map(S.tracks.filter(t => t.stravaId).map(t => [t.stravaId, t])), removed = new Set(S.removed);
   for (const a of saved.list) {
+    if (removed.has(a.id) || (have.get(a.id) && richness(have.get(a.id)))) continue;       // removed by you, or already here in full
     const date = new Date(a.start);
     let row = {
       key: date.getTime(), date, title: a.name, named: true, type: a.type, fileName: 'Strava', src: { strava: a.id }, stravaId: a.id,
@@ -3310,42 +3344,39 @@ async function loadStravaList(saved) {
     }
     tracks.push(row);
   }
-  Object.assign(S, { tracks, csvRows: [], skipped: saved.skipped || 0, failed: 0, prof: {}, source: 'strava', label: `Strava · synced ${new Date(saved.at).toLocaleDateString()}`, view: null, cur: null, curRun: null, sel: null, showAll: false });
-  buildRuns();
-  firstRange();
-  S.L = analyzeLog();
-  document.body.classList.add('has-data');
-  S.view = S.all.length ? 'log' : null;
-  Object.assign(S, { settingsOpen: false, tab: 'runs', scroll: {}, lastKey: null });
-  render();
-  const det = tracks.filter(r => r.best).length;
-  setMsg(`Loaded ${S.all.length} runs from Strava${rangeNote()}${det < tracks.length ? ` · ${det} with full details (open a run, or use “Download run details” in Strava sync)` : ''}`, 'ok');
+  if (!tracks.length) { if (!quiet) setMsg('Up to date with Strava. No new runs.', 'ok'); renderStravaBox(); return; }
+  // Checking in the background must not move you off the page you are on
+  const place = quiet && { settingsOpen: S.settingsOpen, y: scrollY };
+  const a = await adopt({ tracks, skipped: saved.skipped || 0, label: `Strava · synced ${new Date(saved.at).toLocaleDateString()}` });
+  if (place) { S.settingsOpen = place.settingsOpen; render(); scrollTo(0, place.y); }
   renderStravaBox();
-  toTop();
+  if (!a.saved || (quiet && !a.added)) return;
+  const lite = S.tracks.filter(t => !richness(t)).length;
+  setMsg(`${a.first ? 'Loaded' : 'Added'} ${a.added.toLocaleString()} run${a.added === 1 ? '' : 's'} from Strava${a.first ? rangeNote() : ''}${lite ? ` · ${lite.toLocaleString()} without full details yet` : ''}`, 'ok');
 }
 async function stravaBulk() {
-  const saved = await IDB.get('strava:list');
-  if (!saved) return;
-  const todo = [];
-  for (const a of [...saved.list].reverse()) if (!(await IDB.get('strava:streams:' + a.id))) todo.push(a);
-  const batch = todo.slice(0, 90);
-  let done = 0;
+  const todo = S.tracks.filter(t => t.src?.strava && !t.best).reverse(), batch = todo.slice(0, 90);
+  if (!todo.length) { setMsg('Every Strava run here already has its full details.', 'ok'); return; }
+  let done = 0, stop = null;
   try {
-    for (const a of batch) {
-      await stravaDetail(a.id, false);
+    for (const t of batch) {
+      await stravaDetail(t.stravaId, false);
       done++;
       setMsg(`Downloading run details from Strava… ${done} of ${batch.length}${todo.length > batch.length ? ` (${todo.length - batch.length} more next time)` : ''}`);
       await new Promise(r => setTimeout(r, 250));
     }
-  } catch (e) { setMsg(e.message, 'err'); }
-  if (done) await loadStravaList(saved);
-  if (todo.length > batch.length) setMsg(`Downloaded ${done} runs. Strava allows about 100 requests every 15 minutes, so click again later for the remaining ${todo.length - done}.`, 'ok');
+  } catch (e) { stop = e; }
+  const saved = await IDB.get('strava:list');
+  if (done && saved) await loadStravaList(saved, true);
+  if (stop) setMsg(`Downloaded ${done} runs, then stopped. ${stop.message}`, 'err');
+  else if (todo.length > batch.length) setMsg(`Downloaded ${done} runs. Strava allows about 100 requests every 15 minutes, so click again later for the remaining ${todo.length - done}.`, 'ok');
+  else setMsg(`Downloaded full details for ${done} run${done === 1 ? '' : 's'}.`, 'ok');
 }
 async function renderStravaBox() {
   const el = $('#stravaBody');
   if (!el) return;
   const st = S.strava, saved = await IDB.get('strava:list');
-  const lastBtn = saved ? `<button class="btn small" type="button" data-strava="openlast">Open last sync (${saved.list.length} runs, ${new Date(saved.at).toLocaleDateString()})</button>` : '';
+  const lastBtn = saved && !S.all.length ? `<button class="btn small" type="button" data-strava="openlast">Open last sync (${saved.list.length} runs, ${new Date(saved.at).toLocaleDateString()})</button>` : '';
   let h = '';
   if (!isOnline()) {
     h = `<p class="note wide">Turn on <b>Online features</b> in Settings to connect Strava.${saved ? ' Your last sync is saved on this computer and opens offline:' : ''}</p>${lastBtn ? `<div class="actions wide">${lastBtn}</div>` : ''}`;
@@ -3361,12 +3392,14 @@ async function renderStravaBox() {
   } else {
     h = `<p class="wide" style="margin:0">Connected${st.athlete ? ` as <b>${esc(st.athlete)}</b>` : ''} <span class="stravabadge">· Powered by Strava</span></p>
       <div class="actions wide">
-        <button class="btn small go" type="button" data-strava="sync">Sync activities</button>
-        ${saved ? `<button class="btn small" type="button" data-strava="bulk">Download run details (best efforts, zones…)</button>` : ''}
+        <button class="btn small go" type="button" data-strava="sync">Get new runs</button>
+        ${saved ? '<button class="btn small" type="button" data-strava="syncall">Check everything again</button>' : ''}
+        ${S.tracks.some(t => t.src?.strava && !t.best) ? `<button class="btn small" type="button" data-strava="bulk">Download run details (best efforts, zones…)</button>` : ''}
         ${lastBtn}
         <button class="btn small" type="button" data-strava="disconnect">Disconnect</button>
       </div>
-      <p class="note wide">Sync reads your activity list (fast). Full details for each run download when you open it, or up to 90 at a time with “Download run details” (Strava allows about 100 requests every 15 minutes). Everything downloaded is cached here and works offline.</p>`;
+      <label class="check wide"><input type="checkbox" id="stAuto" ${S.set.autoSync ? 'checked' : ''}><span>Get new runs from Strava whenever the app opens</span></label>
+      <p class="note wide">New runs are added to the ones already here, and a run you also have as a file is not doubled. Full details for each run download when you open it, or up to 90 at a time with “Download run details” (Strava allows about 100 requests every 15 minutes). Everything downloaded is cached here and works offline.</p>`;
   }
   el.innerHTML = h;
   const sum = $('#stravaBox summary');
@@ -3374,15 +3407,17 @@ async function renderStravaBox() {
 }
 async function stravaAction(act) {
   try {
+    await ready;
     if (act === 'savekeys') {
       S.strava.clientId = $('#stId').value.trim(); S.strava.clientSecret = $('#stSecret').value.trim();
       saveStrava(); renderStravaBox();
     } else if (act === 'exchange') {
       setMsg('Connecting to Strava…');
       await stravaExchange($('#stCode').value);
-      setMsg('Connected to Strava. Click “Sync activities”.', 'ok');
+      setMsg('Connected to Strava. Click “Get new runs”.', 'ok');
       renderStravaBox();
     } else if (act === 'sync') await stravaSync();
+    else if (act === 'syncall') await stravaSync({ full: true });
     else if (act === 'bulk') await stravaBulk();
     else if (act === 'openlast') { const saved = await IDB.get('strava:list'); if (saved) await loadStravaList(saved); }
     else if (act === 'disconnect') {
@@ -3405,6 +3440,146 @@ function stravaSegmentsHTML(act) {
     <p class="note">PR / 2nd / 3rd = your rank on Strava; KOM/QOM and Top 10 badges come from Strava's leaderboards. <span class="stravabadge">Powered by Strava</span> · ${link}</p>`;
 }
 
+/* ============================ YOUR RUNS: ADD, KEEP, REMOVE ============================
+   Every import (files or Strava) goes through adopt(), which adds to what is loaded, skips runs
+   that are already there and, if you chose to keep your runs, saves only what changed. */
+
+const RUN_PRE = 'run:';
+const runId = r => `${RUN_PRE}${r.key}:${Math.round(r.dist)}`;
+const richness = r => r.src?.data ? 2 : r.best ? 1 : 0;          // your own file beats Strava details beat a Strava summary
+const sameRun = (a, b) => {
+  const tol = a.stravaId || b.stravaId ? 180e3 : 60e3;           // Strava can trim the first seconds
+  return (a.stravaId && a.stravaId === b.stravaId) || (Math.abs(a.key - b.key) < tol && Math.abs(a.dist - b.dist) < Math.max(a.dist, b.dist) * 0.05);
+};
+function mergeTracks(old, fresh) {
+  const isNew = new Set(fresh), all = [...old, ...fresh].sort((a, b) => a.key - b.key || isNew.has(a) - isNew.has(b));
+  const out = [], put = new Set(), del = new Set();
+  let same = 0;
+  for (const t of all) {
+    let i = out.length - 1;
+    while (i >= 0 && t.key - out[i].key < 180e3 && !sameRun(t, out[i])) i--;
+    if (i < 0 || !sameRun(t, out[i])) { out.push(t); if (isNew.has(t)) put.add(t); continue; }
+    const a = out[i], [first, second] = isNew.has(a) && !isNew.has(t) ? [t, a] : [a, t];
+    const keep = richness(second) > richness(first) ? second : first, drop = keep === first ? second : first;
+    let changed = keep !== first || (isNew.has(a) && !isNew.has(t));
+    // A file has no name or shoes; Strava knows them
+    if (drop.stravaId && !keep.stravaId) { Object.assign(keep, { stravaId: drop.stravaId, title: drop.title, named: true, gear: drop.gear || keep.gear }); changed = true; }
+    same++;
+    out[i] = keep;
+    put.delete(drop);
+    if (!isNew.has(drop)) del.add(drop);
+    if (changed && !(keep === first && isNew.has(first) && put.has(first))) put.add(keep);
+  }
+  const added = [...put].filter(t => isNew.has(t)).length - del.size;
+  return { tracks: out, put: [...put], del: [...del], added: Math.max(0, added), same };
+}
+function addCSV(rows) {
+  const id = x => `${x.date.getTime()}|${x.distRaw}`, have = new Set(S.csvRows.map(id));
+  const fresh = rows.filter(x => !have.has(id(x)) && have.add(id(x)));
+  S.csvRows = S.csvRows.concat(fresh);
+}
+// Returns what changed so the caller can word its message.
+async function adopt({ tracks, csvRows = [], skipped = 0, prof = {}, label, replace, openNew }) {
+  const first = replace || !S.all.length, before = first ? 0 : S.all.length;
+  if (first) Object.assign(S, { tracks: [], csvRows: [], prof: {}, removed: [], skipped, label, range: rangeOf('all'), all: [], L: null, view: null, cur: null, curRun: null });
+  else S.label = 'your runs';
+  const newest = S.tracks.length ? S.tracks[S.tracks.length - 1].key : 0;
+  const m = mergeTracks(S.tracks, tracks);
+  S.tracks = m.tracks;
+  addCSV(csvRows);
+  S.prof = tracks.some(t => t.key > newest) ? { ...S.prof, ...prof } : { ...prof, ...S.prof };
+  Object.assign(S, { detail: first ? null : S.detail, sel: null, full: null, settingsOpen: false });
+  buildRuns();
+  if (first) firstRange();
+  S.L = analyzeLog();
+  document.body.classList.add('has-data');
+  const only = S.all.length === 1 && S.all[0].hasTrack ? S.all[0] : openNew && m.added === 1 && S.all.length === before + 1 ? S.all.find(r => r.key === m.put.find(t => tracks.includes(t))?.key) : null;
+  if (first) Object.assign(S, { tab: 'runs', runTab: 'overview', scroll: {}, lastKey: null, showAll: false });
+  if (S.view === 'run') { S.curRun = S.all.find(r => r.key === S.curRun?.key); if (!S.curRun) S.view = null; }
+  if (only?.hasTrack) {
+    if (!S.runs.includes(only)) { S.range = rangeOf(/^\d+$/.test(S.range.mode) ? String(only.date.getFullYear()) : 'all'); applyRange(); S.L = analyzeLog(); }
+    if (!S.view) S.view = before ? 'log' : null;
+    await openRun(only.idx, !before);
+  } else { if (!S.view || first) S.view = 'log'; render(); if (first) toTop(); }
+  syncSettings();
+  const saved = await keepRuns(m.put, m.del, replace);
+  return { first, saved, added: S.all.length - before, same: m.same };
+}
+
+async function keepRuns(put, del = [], wipe = false) {
+  if (!S.set.keep) { renderSaved(); return true; }
+  try {
+    if (wipe) await forgetSaved();
+    if (put.length > 200) setMsg(`Saving ${put.length.toLocaleString()} runs in this browser…`);
+    for (let i = 0; i < Math.max(1, put.length); i += 200) {
+      const rows = put.slice(i, i + 200);
+      const dels = [...(i ? [] : del), ...rows].map(t => t.sid).filter(Boolean);
+      for (const t of rows) t.sid = runId(t);
+      await IDB.write(rows.map(t => [t.sid, t]), dels);
+    }
+    S.savedAt = Date.now();
+    await IDB.write([['runs:meta', { v: 1, at: S.savedAt, csvRows: S.csvRows, prof: S.prof, skipped: S.skipped, removed: S.removed }]]);
+    renderSaved();
+    return true;
+  } catch (e) {
+    console.error(e);
+    setMsg(`Your runs are open but couldn't be saved in this browser: ${/quota/i.test(e?.name + e?.message) ? 'it is out of space' : e?.message || e}.`, 'err');
+    renderSaved();
+    return false;
+  }
+}
+async function forgetSaved() {
+  await IDB.write([], [IDBKeyRange.bound(RUN_PRE, RUN_PRE + '\uffff'), 'runs:meta']);
+  S.savedAt = null;
+}
+let ready = Promise.resolve();       // imports wait for the saved runs, so they are added to them
+async function loadSaved() {
+  if (!S.set.keep) return false;
+  setMsg(tx('⌛ Loading your saved runs…', 'Opening your saved runs…'));
+  try {
+    const meta = await IDB.get('runs:meta'), tracks = meta ? await IDB.all(RUN_PRE) : [];
+    setMsg('');
+    if (S.all.length || !meta || !(tracks.length || meta.csvRows.length)) return false;   // files were opened meanwhile, or nothing saved
+    tracks.sort((a, b) => a.key - b.key);
+    Object.assign(S, { tracks, csvRows: meta.csvRows, prof: meta.prof, skipped: meta.skipped, removed: meta.removed || [], savedAt: meta.at, label: 'your saved runs' });
+    buildRuns(); firstRange(); S.L = analyzeLog();
+    document.body.classList.add('has-data');
+    S.view = 'log';
+    render(); syncSettings(); renderSaved();
+    bumpOdo(S.all.reduce((d, r) => d + r.dist, 0));
+    return true;
+  } catch (e) { console.error(e); setMsg(`Couldn't open your saved runs: ${e?.message || e}`, 'err'); return false; }
+}
+async function setKeep(on) {
+  S.set.keep = on;
+  LS.set('rom-settings', S.set);
+  if (on) {
+    try { await navigator.storage?.persist?.(); } catch (e) {}     // ask the browser not to clear it when space is short
+    if (await keepRuns(S.tracks)) setMsg(`Saved ${S.all.length.toLocaleString()} runs. They will open by themselves next time.`, 'ok');
+  }
+  renderSaved();
+}
+async function removeRun() {
+  const run = S.curRun, t = S.tracks.find(x => x.key === run?.key);
+  if (!t || !confirm(`Remove “${run.title}” (${fmtDate(run.date)}) from the app? Your original file isn't touched.`)) return;
+  S.tracks = S.tracks.filter(x => x !== t);
+  if (t.stravaId) S.removed.push(t.stravaId);
+  S.scroll = {};
+  buildRuns(); S.L = analyzeLog();
+  goLog();
+  if (await keepRuns([], [t])) setMsg('Run removed.', 'ok');
+}
+function renderSaved() {
+  const n = S.all.length, keep = S.set.keep;
+  $('#keepBar').hidden = !n || keep != null || S.settingsOpen;
+  $('#savedBody').innerHTML = (keep
+    ? `<p class="note">${n ? `<b>${n.toLocaleString()} run${n === 1 ? '' : 's'} kept in this browser</b>${S.savedAt ? `, last saved ${new Date(S.savedAt).toLocaleString()}` : ''}.` : 'Runs you open will be kept in this browser.'} New files are added, and runs already here are skipped. The copy exists only in this browser on this computer, so hold on to your original export as a backup.</p>`
+    : `<p class="note">Your runs are not kept after you close or reload this page.</p>`)
+    + `<div class="actions">${keep ? '' : '<button class="btn small go" type="button" data-keep="yes">Keep runs in this browser</button>'}
+      ${n ? '<button class="btn small" type="button" data-action="startover">Start over with different files…</button>' : ''}
+      ${keep ? '<button class="btn small" type="button" data-keep="forget">Stop keeping and delete the saved copy</button>' : ''}</div>`;
+}
+
 /* ============================ WIRING ============================ */
 
 let msgT;
@@ -3416,14 +3591,16 @@ function setMsg(text, cls) {
   if (cls === 'ok' && modern()) msgT = setTimeout(() => { m.textContent = ''; }, 6000);
 }
 
-async function ingest(fileList) {
+async function ingest(fileList, replace) {
   const files = [...fileList];
-  if (!files.length) return;
+  if (!files.length || S.busy) return;
+  S.busy = true;
   S.failed = 0;
-  setMsg(tx('⌛ Crunching…', 'Reading files…'));
   try {
-    const tracks = [], csvItems = [], prof = {};
-    let skipped = 0, lastErr = null, seen = 0, lastPaint = performance.now();
+    await ready;
+    setMsg(tx('⌛ Crunching…', 'Reading files…'));
+    const tracks = [], csvItems = [];
+    let prof = {}, profAt = 0, skipped = 0, lastErr = null, seen = 0, lastPaint = performance.now();
     // Each file is analyzed as it is unpacked and only runs are kept (as Blobs, which the browser can
     // move to disk), so a many-year export never has to fit in memory at once.
     const onItem = async item => {
@@ -3434,40 +3611,32 @@ async function ingest(fileList) {
         const parsed = parseSource(item);
         if (parsed.notActivity) return;           // daily step and sleep files in a Garmin export
         if (!isRun(parsed)) { skipped++; return; }
-        Object.assign(prof, parsed.profile || {});
-        tracks.push(summarize(analyzeTrack(parsed, true), { name: item.name, data: new Blob([item.data]) }));
+        const t = summarize(analyzeTrack(parsed, true), { name: item.name, data: new Blob([item.data]) });
+        if (t.key >= profAt) { prof = { ...prof, ...parsed.profile }; profAt = t.key; } else prof = { ...parsed.profile, ...prof };   // latest watch profile wins
+        tracks.push(t);
       } catch (e) { S.failed++; lastErr = e; }
     };
     for (const f of files) await expand(f, f.name, onItem, 0);
     if (!seen && !csvItems.length) throw new Error('No running files found (looking for .fit, .gpx, .tcx, .csv or .zip).');
     if (seen === 1 && lastErr) throw lastErr;
-    // Drop duplicates (same run exported twice, e.g. .fit and .gpx)
-    tracks.sort((a, b) => a.key - b.key);
-    const uniq = tracks.filter((r, i) => !(i && Math.abs(r.key - tracks[i - 1].key) < 60e3 && Math.abs(r.dist - tracks[i - 1].dist) < r.dist * 0.05));
     let csvRows = [];
     for (const c of csvItems) {
       try { csvRows = csvRows.concat(parseCSVLog(new TextDecoder().decode(c.data)).rows); }
       catch (e) { if (!seen && csvItems.length === 1) throw e; }
     }
-    if (!uniq.length && !csvRows.length) throw lastErr || new Error('No runs found in those files.');
-    Object.assign(S, { source: 'files', detail: null, tracks: uniq, csvRows, skipped, prof, label: files.length === 1 ? files[0].name : `${files.length} files`, view: null, cur: null, curRun: null, sel: null, showAll: false });
-    buildRuns();
-    firstRange();
-    S.L = analyzeLog();
-    document.body.classList.add('has-data');
-    Object.assign(S, { settingsOpen: false, tab: 'runs', runTab: 'overview', scroll: {}, lastKey: null });
-    if (S.all.length === 1 && S.all[0].hasTrack) openRun(0, true);
-    else { S.view = 'log'; render(); }
-    const total = S.all.reduce((s, r) => s + r.dist, 0);
-    setMsg(S.all.length === 1
+    if (!tracks.length && !csvRows.length) throw lastErr || new Error('No runs found in those files.');
+    const failed = S.failed, a = await adopt({ tracks, csvRows, skipped, prof, label: files.length === 1 ? files[0].name : `${files.length} files`, replace, openNew: true });
+    const total = S.all.reduce((s, r) => s + r.dist, 0), bad = failed ? ` · ${failed} file(s) skipped` : '';
+    if (a.first) bumpOdo(total);
+    if (!a.saved) return;                       // keep the "couldn't save" message on screen
+    if (!a.first) setMsg(a.added ? `Added ${a.added.toLocaleString()} new run${a.added === 1 ? '' : 's'}${a.same ? ` · ${a.same.toLocaleString()} already here` : ''} · ${S.all.length.toLocaleString()} in all${bad}` : `No new runs in there: ${a.same.toLocaleString()} already here${bad}`, 'ok');
+    else setMsg(S.all.length === 1
       ? tx(`✔ Loaded ${S.label}: ${fmtDist(total)} ${uName()}. Scroll down, dude!`, `Loaded ${S.label} · ${fmtDist(total)} ${uName()}`)
-      : tx(`✔ Loaded ${S.all.length} runs (${fmtDist(total, 0)} ${uName()})${rangeNote()}! Scroll down, dude!`, `Loaded ${S.all.length} runs · ${fmtDist(total, 0)} ${uName()}${rangeNote()}${S.failed ? ` · ${S.failed} file(s) skipped` : ''}`), 'ok');
-    bumpOdo(total);
-    toTop(matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+      : tx(`✔ Loaded ${S.all.length} runs (${fmtDist(total, 0)} ${uName()})${rangeNote()}! Scroll down, dude!`, `Loaded ${S.all.length} runs · ${fmtDist(total, 0)} ${uName()}${rangeNote()}${bad}`), 'ok');
   } catch (e) {
     console.error(e);
     setMsg(tx('✖ ', '') + (e.message || e), 'err');
-  }
+  } finally { S.busy = false; }
 }
 async function openRun(idx, initial) {
   const r = S.all[idx];
@@ -3609,6 +3778,15 @@ document.addEventListener('click', async ev => {
   else if (act === 'back') goLog();
   else if (act === 'closesettings') { S.settingsOpen = false; render(); restorePlace(); }
   else if (act === 'openfiles') $('#file').click();
+  else if (act === 'startover') { if (confirm(`Replace all ${S.all.length.toLocaleString()} runs with different files?${S.set.keep ? ' The saved copy will be replaced too.' : ''}`)) $('#fileNew').click(); }
+  else if (act === 'removerun') removeRun();
+  else if (t.dataset.keep === 'yes') setKeep(true);
+  else if (t.dataset.keep === 'no') setKeep(false);
+  else if (t.dataset.keep === 'forget') {
+    if (!confirm('Delete the saved copy of your runs from this browser? They stay open until you close or reload the page.')) return;
+    try { await forgetSaved(); S.tracks.forEach(x => { delete x.sid; }); await setKeep(false); setMsg('The saved copy is deleted.', 'ok'); }
+    catch (e) { setMsg(`Couldn't delete the saved copy: ${e?.message || e}`, 'err'); }
+  }
   else if (t.dataset.full) setFull(S.full === t.dataset.full ? null : t.dataset.full);
   else if (t.dataset.range === 'all') setRange(rangeOf('all'));
   else if (t.dataset.range) { const ys = runYears().map(y => String(y[0])), y = ys[ys.indexOf(S.range.mode) + (t.dataset.range === 'older' ? 1 : -1)]; if (y) setRange(rangeOf(y)); }
@@ -3650,6 +3828,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'rpe') recompute();
+  else if (e.target.id === 'stAuto') { S.set.autoSync = e.target.checked; LS.set('rom-settings', S.set); }
   else if (e.target.id === 'planSnap') { S.plan.snap = e.target.checked; savePlan(); }
   else if (e.target.id === 'planName') { S.plan.name = e.target.value; savePlan(); }
 });
@@ -3683,13 +3862,22 @@ syncSettings();
 renderStravaBox();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { TH = null; render(); });
 
-$('#file').addEventListener('change', e => { ingest(e.target.files); e.target.value = ''; });
+$('#file').addEventListener('change', e => { ingest([...e.target.files]); e.target.value = ''; });
+$('#fileNew').addEventListener('change', e => { ingest([...e.target.files], true); e.target.value = ''; });
 const drop = $('#drop');
 ['dragenter', 'dragover'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => ingest(e.dataTransfer.files));
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); if (!drop.contains(e.target)) ingest(e.dataTransfer.files); });
+
+// Open saved runs, then look for new ones if you asked for that
+(async () => {
+  renderSaved();
+  ready = loadSaved();
+  await ready;
+  if (S.set.autoSync && isOnline() && S.strava.token) stravaSync({ quiet: true }).catch(e => setMsg('Strava: ' + e.message, 'err'));
+})();
 </script>
 </body>
 </html>
