@@ -377,6 +377,53 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
 .notepad{margin:0; max-height:380px; overflow:auto; padding:14px 16px; background:var(--soft); border-radius:10px; color:var(--text); font:12px/1.5 ui-monospace,"Cascadia Mono",Consolas,"Courier New",monospace; white-space:pre}
 .actions{display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; align-items:center}
 .empty{padding:10px 0; color:var(--muted)}
+/* page navigation and layouts */
+.topbar{flex-wrap:wrap; row-gap:6px}
+& body:not(.has-data) .data-only, .tabs:empty, .runbar:empty{display:none}
+.tabs{display:flex; gap:2px; flex:1 1 auto; min-width:0; overflow-x:auto; scrollbar-width:none}
+.tabs .btn{border-color:transparent; background:transparent; color:var(--muted); white-space:nowrap; flex:none}
+.tabs .btn:hover{color:var(--text); background:var(--soft)}
+.tabs .btn[aria-current]{color:var(--accent); background:var(--accent-soft)}
+.small-label{font-size:12px; color:var(--muted); display:flex; align-items:center; gap:6px}
+.small-label .field{padding:2px 4px; font-size:12px}
+.runbar{flex-basis:100%; min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px}
+.runbar .tabs{flex:0 1 auto}
+.runbar .pos{font-size:12px; color:var(--muted); white-space:nowrap}
+.runbar .gap{flex:1}
+& body.has-data #loader{display:none}
+& body.has-data.show-settings #loader{display:block}
+& body.has-data.show-settings #results, & body.has-data #loader .drop, & body.has-data #loader [data-action="plan"]{display:none}
+& body.has-data .msg{position:fixed; z-index:40; left:50%; bottom:18px; transform:translateX(-50%); max-width:min(640px,calc(100vw - 32px)); margin:0; padding:9px 16px; border-radius:10px; background:var(--text); color:var(--bg); box-shadow:0 6px 20px rgba(0,0,0,.25); cursor:pointer}
+& body.has-data .msg.err{background:var(--danger); color:#fff}
+.row2{display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,440px),1fr)); gap:0 16px; align-items:start}
+@media (min-width:1000px){ .row2 [data-sec="route"]{position:sticky; top:calc(var(--bar,56px) + 14px)} }
+.runlist{max-height:none !important}
+& body[data-layout="fold"] .runlist{max-height:480px !important}
+& tr.cur td{background:var(--accent-soft)}
+.titlebar[role="button"]{cursor:pointer; user-select:none; padding-bottom:14px; border-radius:14px}
+.titlebar[role="button"]:hover{background:var(--soft)}
+.titlebar[role="button"]:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
+.titlebar[role="button"] .t::before{content:"›"; display:inline-block; width:14px; color:var(--muted); transition:transform .15s; transform-origin:4px 55%}
+.titlebar[aria-expanded="true"] .t::before{transform:rotate(90deg)}
+.titlebar[aria-expanded="true"]{padding-bottom:4px}
+.foldbar{display:flex; justify-content:flex-end; gap:8px; margin:0 0 10px}
+& body.has-data[data-layout="side"] .topbar{padding-left:max(16px,calc(50% - 704px)); padding-right:max(16px,calc(50% - 704px))}
+& body.has-data[data-layout="side"] main{max-width:1440px; display:grid; grid-template-columns:310px minmax(0,1fr); gap:0 16px; align-items:start}
+& body.has-data[data-layout="side"] main > *{grid-column:2; min-width:0}
+& body.has-data[data-layout="side"] #side{grid-column:1; grid-row:1 / span 4; position:sticky; top:calc(var(--bar,56px) + 14px); max-height:calc(100vh - var(--bar,56px) - 28px); overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:14px}
+#side td, #side th{padding:7px 8px}
+#side td:first-child, #side th:first-child{padding-left:14px}
+#side td.wrap{min-width:0; overflow-wrap:anywhere}
+#side td small{display:block; color:var(--muted); font-size:12px}
+#side .more{padding:10px 14px}
+@media (max-width:820px){
+  .topbar .tabs#mainNav{order:3; flex-basis:100%}
+  .runbar{order:4}
+  .runbar .tabs{order:3; flex-basis:100%}
+  & body.has-data[data-layout="side"] main{display:block}
+  & body.has-data[data-layout="side"] #side{position:static; max-height:38vh; margin-bottom:16px}
+}
+@media (max-width:480px){ .brand{font-size:0; gap:0} .small-label{font-size:0; gap:0} }
 .modern-foot{text-align:center; color:var(--muted); font-size:12px; padding:8px 16px 32px}
 }
 </style>
@@ -393,7 +440,13 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
 
 <header class="topbar modern-only">
   <div class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h4l3-8 4 14 3-6h4"/></svg></span>Run-o-matic</div>
-  <div class="right"><button class="btn ghost small" type="button" data-action="ui" title="Switch to the 90s retro look">Retro mode</button></div>
+  <nav class="tabs" id="mainNav" aria-label="Pages"></nav>
+  <div class="right">
+    <button class="btn small go data-only" type="button" data-action="openfiles">Open files…</button>
+    <label class="small-label data-only">Layout <select class="field" id="layoutSel"><option value="tabs">A: Tabs</option><option value="fold">B: Collapsing</option><option value="side">C: Side list</option></select></label>
+    <button class="btn ghost small" type="button" data-action="ui" title="Switch to the 90s retro look">Retro mode</button>
+  </div>
+  <div class="runbar" id="runBar"></div>
 </header>
 
 <main>
@@ -440,6 +493,7 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
     </div>
   </section>
 
+  <aside id="side" class="modern-only" aria-label="Runs" hidden></aside>
   <div id="results"></div>
 </main>
 
@@ -465,8 +519,8 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
    account exports (Garmin Connect, Strava). Two UIs: modern + retro.
    ===================================================================== */
 
-const $ = s => document.querySelector(s);
-const $$ = s => [...document.querySelectorAll(s)];
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const root = document.documentElement;
 const LS = {
   get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
@@ -485,6 +539,7 @@ const S = {
   tracks: [], csvRows: [], runs: [], L: null, cur: null, curParsed: null, curRun: null, view: null,
   skipped: 0, failed: 0, label: '', prof: {}, obsMaxHR: null, estThr: null,
   sel: null, hoverX: null, weekMetric: 'dist', splitTab: 'splits', sortKey: 'date', sortDir: -1, showAll: false, odo: 0,
+  layout: LS.get('rom-layout', 'tabs'), folds: LS.get('rom-folds', {}), tab: 'runs', runTab: 'overview', settingsOpen: false, scroll: {}, lastKey: null,
 };
 const tx = (retro, modern) => S.ui === 'retro' ? retro : modern;
 
@@ -1945,7 +2000,7 @@ function drawHeat(c, cfg, g, w, h) {
 /* ============================ RENDER: SHARED ============================ */
 
 const win = (title, body, o = {}) => `
-  <section class="win ${o.cls || ''}"${o.id ? ` id="${o.id}"` : ''}>
+  <section class="win ${o.cls || ''}"${o.k ? ` data-sec="${o.k}"` : ''}${o.id ? ` id="${o.id}"` : ''}>
     <div class="titlebar ${o.bar || ''}"><span class="t">${title}${o.sub ? ` <small>${o.sub}</small>` : ''}</span><span class="tb-btns" aria-hidden="true"><i>_</i><i>□</i><i>×</i></span></div>
     <div class="win-body">${body}</div>
   </section>`;
@@ -1969,13 +2024,15 @@ function notepad() {
       <button class="btn go" type="button" data-action="download">${tx('💾 Download summary (.txt)', 'Download .txt')}</button>
       <button class="btn" type="button" data-action="copy">${tx('📋 Copy to clipboard', 'Copy')}</button>
       <span id="copyMsg" class="note" role="status"></span>
-    </div>`, { sub: tx('', 'plain text you can save or paste anywhere') });
+    </div>`, { k: 'text', sub: tx('', 'plain text you can save or paste anywhere') });
 }
 
 function render() {
   hideTip();
   TH = null;
-  const out = $('#results');
+  const out = $('#results'), list = $('.runlist', out), listY = list ? list.scrollTop : null;
+  renderNav();
+  renderSide();
   if (!S.view) { out.innerHTML = ''; return; }
   if (S.view === 'plan') {
     out.innerHTML = planHTML();
@@ -1983,9 +2040,142 @@ function render() {
     updatePlanStats();
     return;
   }
-  if (S.view === 'run') { out.innerHTML = runHTML(S.cur); drawRunCharts(S.cur); updateSel(); loadConditions(); }
-  else { out.innerHTML = logHTML(S.L); drawLogCharts(S.L); fillPlaces(); }
+  // Lay the sections out before drawing: charts take their size from the page.
+  if (S.view === 'run') { out.innerHTML = runHTML(S.cur); arrange(out); drawRunCharts(S.cur); updateSel(); loadConditions(); }
+  else { out.innerHTML = logHTML(S.L); arrange(out); if (listY != null) $('.runlist', out).scrollTop = listY; drawLogCharts(S.L); fillPlaces(); }
   $('#summaryText').textContent = S.view === 'run' ? runSummary(S.cur) : logSummary(S.L);
+}
+
+/* ============================ NAVIGATION & LAYOUTS (modern look) ============================
+   One set of sections, three ways to show them:
+   tabs = short pages, fold = one page of collapsible sections, side = run list beside the tabs. */
+
+const LOG_TABS = [['runs', 'Runs'], ['trends', 'Trends'], ['records', 'Records']];
+const RUN_TABS = [['overview', 'Overview'], ['charts', 'Charts'], ['splits', 'Splits & zones'], ['efforts', 'Efforts']];
+// Each row holds one or two sections; the last item lists the tabs it shows on.
+const LOG_ROWS = [
+  [['runs', 'runs']], [['totals', 'trends']], [['cal', 'runs']], [['weekly', 'trends']], [['fit', 'trends'], ['prog', 'trends']],
+  [['trend', 'trends'], ['months', 'trends']], [['heat', 'trends'], ['dow', 'trends']], [['years', 'trends']],
+  [['prs', 'records'], ['pred', 'records']], [['mysegs', 'records']], [['gear', 'records']], [['text', 'trends']],
+];
+const RUN_ROWS = [
+  [['overview', 'overview']], [['route', 'overview charts'], ['analysis', 'charts']], [['cond', 'overview']],
+  [['splits', 'splits'], ['zones', 'splits']], [['best', 'efforts'], ['match', 'efforts']], [['segs', 'efforts'], ['ssegs', 'efforts']], [['text', 'overview']],
+];
+const OPEN_FIRST = ['runs', 'totals', 'overview', 'route'];   // open by default in the collapsing layout
+const modern = () => S.ui !== 'retro';
+const logTab = () => S.layout === 'side' && S.tab === 'runs' ? 'trends' : S.tab;
+const isOpen = k => S.folds[k] ?? OPEN_FIRST.includes(k);
+
+function arrange(out) {
+  if (!modern()) return;
+  const secs = new Map($$('[data-sec]', out).map(e => [e.dataset.sec, e]));
+  const fold = S.layout === 'fold', run = S.view === 'run';
+  out.innerHTML = fold ? '<div class="foldbar"><button class="btn small" type="button" data-foldall="1">Open all</button><button class="btn small" type="button" data-foldall="0">Close all</button></div>' : '';
+  for (const row of run ? RUN_ROWS : LOG_ROWS) {
+    const box = document.createElement('div');
+    for (const [k, tabs] of row) {
+      const el = secs.get(k);
+      if (!el) continue;
+      // With the list down the side, the full table is redundant and the calendar moves to Trends.
+      el.dataset.on = S.layout === 'side' && !run && k === 'cal' ? 'trends' : tabs;
+      box.append(el);
+      if (fold || k === 'text') {
+        const bar = $('.titlebar', el);
+        bar.setAttribute('role', 'button'); bar.tabIndex = 0; bar.dataset.fold = k;
+        setFold(el, isOpen(k));
+      }
+    }
+    if (box.children.length) { box.className = box.children.length > 1 && !fold ? 'row2' : ''; out.append(box); }
+  }
+  showTab();
+}
+function setFold(el, open) {
+  $('.titlebar', el).setAttribute('aria-expanded', open);
+  $('.win-body', el).hidden = !open;
+}
+function toggleFold(k, open) {
+  const el = $(`#results [data-sec="${k}"]`);
+  if (!el) return;
+  S.folds[k] = open ?? !isOpen(k);
+  LS.set('rom-folds', S.folds);
+  setFold(el, S.folds[k]);
+  redrawIn(el);
+}
+// Charts and maps that were hidden have no size yet, so draw them when they appear.
+function redrawIn(el) {
+  for (const c of $$('canvas', el)) {
+    if (!c.clientWidth) continue;
+    if (c._view && Math.abs(c._view.w - c.clientWidth) > 40) c._refit = true;
+    renderChart(c);
+  }
+}
+function showTab() {
+  if (S.layout === 'fold') return;
+  const cur = S.view === 'run' ? S.runTab : logTab();
+  $$('#results [data-sec]').forEach(e => { e.hidden = !e.dataset.on.split(' ').includes(cur); });
+}
+
+const runOrder = () => sortedRuns(S.L).filter(r => r.hasTrack);
+function renderNav() {
+  const main = $('#mainNav'), bar = $('#runBar');
+  document.body.dataset.layout = S.layout;
+  document.body.classList.toggle('show-settings', S.settingsOpen && modern());
+  $('#layoutSel').value = S.layout;
+  if (!S.L) { main.innerHTML = bar.innerHTML = ''; return; }
+  const btn = (attr, label, on) => `<button class="btn small" type="button" ${attr}${on ? ' aria-current="page"' : ''}>${label}</button>`;
+  const log = !S.settingsOpen && S.view === 'log', logTabs = S.layout === 'fold' ? [['runs', 'Runs & trends']] : S.layout === 'side' ? LOG_TABS.slice(1) : LOG_TABS;
+  main.innerHTML = logTabs.map(([k, l]) => btn(`data-page="${k}"`, l, log && (S.layout === 'fold' || logTab() === k))).join('')
+    + btn('data-page="plan"', 'Plan a route', !S.settingsOpen && S.view === 'plan') + btn('data-page="settings"', 'Settings', S.settingsOpen);
+  if (S.view === 'run' && !S.settingsOpen) {
+    const order = runOrder(), i = order.findIndex(r => r.key === S.curRun?.key);
+    const step = (r, label) => `<button class="btn small" type="button" ${r ? `data-open="${r.idx}" title="${esc(`${fmtShortY(r.date)} · ${r.title}`)}"` : 'disabled'}>${label}</button>`;
+    bar.innerHTML = (S.runs.length > 1 && S.layout !== 'side' ? `<button class="btn small" type="button" data-action="back">← ${S.layout === 'fold' || S.tab === 'runs' ? 'All runs' : LOG_TABS.find(t => t[0] === S.tab)[1]}</button>` : '')
+      + (S.layout === 'fold' ? '' : `<nav class="tabs" aria-label="Sections of this run">${RUN_TABS.map(([k, l]) => btn(`data-runtab="${k}"`, l, S.runTab === k)).join('')}</nav>`)
+      + (order.length > 1 ? `<span class="gap"></span>${step(order[i - 1], '‹ Previous')}<span class="pos">${i + 1} of ${order.length}</span>${step(order[i + 1], 'Next ›')}` : '');
+  } else bar.innerHTML = S.settingsOpen && S.view === 'run' ? '<button class="btn small" type="button" data-action="closesettings">← Back to this run</button>' : '';
+  root.style.setProperty('--bar', $('.topbar').offsetHeight + 'px');
+}
+function renderSide() {
+  const el = $('#side'), show = modern() && S.layout === 'side' && S.L && S.L.list.length;
+  el.hidden = !show;
+  if (!show) { el.innerHTML = ''; return; }
+  const y = el.scrollTop, all = sortedRuns(S.L), shown = S.showAll ? all : all.slice(0, 100);
+  const th = (k, l) => `<th data-sort="${k}" aria-sort="${S.sortKey === k ? (S.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${l}${S.sortKey === k ? (S.sortDir < 0 ? ' ↓' : ' ↑') : ''}</th>`;
+  el.innerHTML = `<table><thead><tr>${th('date', `${all.length} run${all.length === 1 ? '' : 's'}`)}${th('dist', uName())}${th('pace', `/${uName()}`)}</tr></thead><tbody>${shown.map(r =>
+    `<tr class="${r.key === S.lastKey ? 'cur' : ''}" ${r.hasTrack ? `data-open="${r.idx}"` : ''}><td class="wrap">${esc(r.title)}<small>${fmtShortY(r.date)}</small></td><td>${fmtDist(r.dist)}</td><td>${fmtPace(r.pace)}</td></tr>`).join('')}</tbody></table>
+    ${all.length > 100 ? `<div class="more"><button class="btn small" type="button" data-action="showall">${S.showAll ? 'Show fewer' : `Show all ${all.length}`}</button></div>` : ''}`;
+  el.scrollTop = y;
+  const cur = $('tr.cur', el);
+  if (cur && (cur.offsetTop < el.scrollTop + 34 || cur.offsetTop + cur.offsetHeight > el.scrollTop + el.clientHeight)) el.scrollTop = cur.offsetTop - el.clientHeight / 2;
+}
+
+// Remember where each page was scrolled to, so going back returns to the same spot.
+const pageKey = () => S.settingsOpen && modern() ? 'settings' : S.view === 'log' ? `log:${modern() && S.layout !== 'fold' ? logTab() : 'all'}` : S.view;
+function savePlace() { S.scroll[pageKey()] = [scrollY, $('#results .runlist')?.scrollTop || 0]; }
+function restorePlace() {
+  const [y, listY] = S.scroll[pageKey()] || [0, 0], list = $('#results .runlist');
+  if (list) list.scrollTop = listY;
+  scrollTo(0, y);
+}
+function toTop(behavior = 'auto') {
+  if (modern()) scrollTo(0, 0); else $('#results').scrollIntoView({ behavior });
+}
+function goLog(tab) {
+  savePlace();
+  Object.assign(S, { settingsOpen: false, view: 'log', prevView: null, cur: null, curRun: null, detail: null, sel: null });
+  if (tab) S.tab = tab;
+  render();
+  restorePlace();
+}
+function goPage(k) {
+  if (k === 'plan') { openPlanner(); return; }
+  if (k !== 'settings') { goLog(k); return; }
+  savePlace();
+  S.settingsOpen = true;
+  $('#settings').open = true;
+  renderNav();
+  scrollTo(0, 0);
 }
 
 /* ============================ RENDER: SINGLE RUN ============================ */
@@ -2008,7 +2198,7 @@ function runHTML(A) {
   const stravaLink = run?.stravaId ? ` · <a class="ext" href="https://www.strava.com/activities/${run.stravaId}" target="_blank" rel="noopener">View on Strava ↗</a>` : '';
 
   let h = win(tx('🏆 RUN_STATS.EXE', 'Overview'), `
-    ${many ? `<div class="toolbar"><button class="btn small" type="button" data-action="back">← ${tx('BACK TO ALL RUNS', 'All runs')}</button></div>` : ''}
+    ${many && S.ui === 'retro' ? `<div class="toolbar"><button class="btn small" type="button" data-action="back">← ${tx('BACK TO ALL RUNS', 'All runs')}</button></div>` : ''}
     <h2 class="headline">${esc(title)}</h2>
     <p class="subhead">${metaBits.map(esc).join(' · ')}<span id="runPlace">${place ? ' · ' + esc(place) : ''}</span>${stravaLink}</p>
     <div class="stats">
@@ -2033,12 +2223,12 @@ function runHTML(A) {
       <input type="range" id="rpe" min="0" max="10" step="1" value="${rpe}" aria-describedby="rpeHelp">
       <output id="rpeOut" for="rpe">${rpeText(rpe)}</output>
       <span id="rpeHelp" class="note" style="margin:0">${A.hist ? 'Saved in this browser.' : 'No heart rate in this file, so this sets the relative effort.'}</span></div>`,
-    { bar: 'hot' });
+    { k: 'overview', bar: 'hot' });
 
   if (A.map.length > 5) h += win(tx('🗺️ ROUTE.MAP', 'Route'), `${mapBox('cMap', 'tall', 'Route map colored by pace')}
     <div class="legend"><span>slower</span><span class="ramp"></span><span>faster</span><span>${sw('--c-start', 1)}start</span><span>${sw('--c-finish', 1)}finish</span><span>numbered boxes = ${uw} markers</span></div>
-    <p class="note">${isOnline() ? '' : 'Turn on Online features in Settings for a background map. '}Drag to pan, scroll or +/− to zoom. Hover the route to see that spot on the charts.</p>`, { bar: 'cool' });
-  if (A.trk) h += win(tx('🌤️ CONDITIONS.EXE', 'Conditions'), `<div id="condBody">${condHTML(A, [])}</div>`, { bar: 'grape', sub: tx('', 'weather · air quality · terrain · surface') });
+    <p class="note">${isOnline() ? '' : 'Turn on Online features in Settings for a background map. '}Drag to pan, scroll or +/− to zoom. Hover the route to see that spot on the charts.</p>`, { k: 'route', bar: 'cool' });
+  if (A.trk) h += win(tx('🌤️ CONDITIONS.EXE', 'Conditions'), `<div id="condBody">${condHTML(A, [])}</div>`, { k: 'cond', bar: 'grape', sub: tx('', 'weather · air quality · terrain · surface') });
 
   const chartsBody = `
     <div class="selpanel" id="selPanel" aria-live="polite"></div>
@@ -2048,7 +2238,7 @@ function runHTML(A) {
     ${A.has.cad ? `<div class="chartlab">Cadence <span class="legend">steps/min</span></div>${crt('cCad', 'short', 'Cadence over distance')}` : ''}
     ${A.has.pow ? `<div class="chartlab">Power <span class="legend">watts</span></div>${crt('cPow', 'short', 'Power over distance')}` : ''}
     ${A.has.temp ? `<div class="chartlab">Temperature <span class="legend">${S.units === 'mi' ? '°F' : '°C'}</span></div>${crt('cTemp', 'short', 'Temperature')}` : ''}`;
-  h += win(tx('📈 ANALYSIS.OSC', 'Analysis'), chartsBody, { sub: tx('', `by distance (${u}) · drag across a chart to analyze a section`) });
+  h += win(tx('📈 ANALYSIS.OSC', 'Analysis'), chartsBody, { k: 'analysis', sub: tx('', `by distance (${u}) · drag across a chart to analyze a section`) });
 
   // Splits / laps
   const splitRows = (rows, kind) => {
@@ -2076,7 +2266,7 @@ function runHTML(A) {
     <p class="note">% of max heart rate ${Math.round(E.maxHR)} bpm (${E.maxSrc}): Z1 &lt;60%, Z2 60–70%, Z3 70–80%, Z4 80–90%, Z5 90%+.</p>`;
   if (E.thrSpeed) zonesBody += `<div class="subt">Pace zones</div>${zoneBars(paceZones(A.spHist, E.thrSpeed), PZ.map(z => z.n), PZC)}
     <p class="note">Based on threshold pace ${paceOfSpeed(E.thrSpeed)} /${u} (${E.thrSrc}).</p>`;
-  h += `<div class="grid2">${win(tx(`⏱️ SPLITS.TXT`, 'Splits'), splitsBody, { bar: 'grape', sub: tx('', `per ${uw}`) })}${zonesBody ? win(tx('❤️‍🔥 ZONES.EXE', 'Zones'), zonesBody, { bar: 'hot' }) : ''}</div>`;
+  h += `<div class="grid2">${win(tx(`⏱️ SPLITS.TXT`, 'Splits'), splitsBody, { k: 'splits', bar: 'grape', sub: tx('', `per ${uw}`) })}${zonesBody ? win(tx('❤️‍🔥 ZONES.EXE', 'Zones'), zonesBody, { k: 'zones', bar: 'hot' }) : ''}</div>`;
 
   // Best efforts + predictions
   const bestRows = BEST.filter(([, l]) => A.best[l]).map(([D, l]) => {
@@ -2098,7 +2288,7 @@ function runHTML(A) {
       side += win(tx('🔁 MATCHED_RUNS.DAT', 'Matched runs'), `${crt('cMatch', 'short', 'Matched runs pace over time')}
         <div class="sunk" style="max-height:220px;margin-top:10px"><table><thead><tr><th>Date</th><th>Time</th><th>Pace /${u}</th><th>HR</th></tr></thead><tbody>
         ${[...matches].reverse().map(m => `<tr class="${m === run ? 'best' : ''}" ${m !== run ? `data-open="${m.idx}"` : ''}><td>${fmtShortY(m.date)}${m === run ? ' (this run)' : ''}${m === bestM ? ' ★' : ''}</td><td>${fmtDur(m.time)}</td><td>${fmtPace(m.pace)}</td><td>${m.hr ? Math.round(m.hr) : '--'}</td></tr>`).join('')}</tbody></table></div>
-        <p class="note">${matches.length} runs on this same route. ★ = fastest.</p>`, { bar: 'cool', sub: tx('', `${matches.length} on this route`) });
+        <p class="note">${matches.length} runs on this same route. ★ = fastest.</p>`, { k: 'match', bar: 'cool', sub: tx('', `${matches.length} on this route`) });
     }
   }
   if (A.trk) {
@@ -2111,10 +2301,10 @@ function runHTML(A) {
     }).join('');
     side += win(tx('🏁 SEGMENTS.EXE', 'Segments'), segRows
       ? `<div class="sunk"><table><thead><tr><th class="l">Segment</th><th>Length</th><th>Time</th><th>Pace /${u}</th><th>Rank</th></tr></thead><tbody>${segRows}</tbody></table></div><p class="note">Your own segments: rank among every time you've run them in the loaded files.</p>`
-      : `<p class="empty">No saved segments on this route yet. Drag across any chart in Analysis to select a stretch, then click <b>Save as segment</b>. It will be timed on every run you load.</p>`, { bar: 'grape' });
+      : `<p class="empty">No saved segments on this route yet. Drag across any chart in Analysis to select a stretch, then click <b>Save as segment</b>. It will be timed on every run you load.</p>`, { k: 'segs', bar: 'grape' });
   }
-  if (S.detail?.act && S.detail.id === run?.stravaId) side += win(tx('🏆 STRAVA_SEGMENTS.EXE', 'Strava segments'), stravaSegmentsHTML(S.detail.act), { bar: 'hot' });
-  h += `<div class="grid2">${win(tx('🥇 BEST_EFFORTS.DAT', 'Best efforts'), bestBody, { bar: 'cool' })}<div>${side}</div></div>`;
+  if (S.detail?.act && S.detail.id === run?.stravaId) side += win(tx('🏆 STRAVA_SEGMENTS.EXE', 'Strava segments'), stravaSegmentsHTML(S.detail.act), { k: 'ssegs', bar: 'hot' });
+  h += `<div class="grid2">${win(tx('🥇 BEST_EFFORTS.DAT', 'Best efforts'), bestBody, { k: 'best', bar: 'cool' })}<div>${side}</div></div>`;
   h += notepad();
   return h;
 }
@@ -2200,6 +2390,10 @@ function updateSel() {
 
 /* ============================ RENDER: TRAINING LOG ============================ */
 
+function sortedRuns(L) {
+  const k = S.sortKey, val = r => k === 'date' ? r.date : k === 'title' ? r.title.toLowerCase() : r[k] ?? -1;
+  return [...L.list].sort((a, b) => { const va = val(a), vb = val(b); return (va < vb ? -1 : va > vb ? 1 : 0) * S.sortDir; });
+}
 function logHTML(L) {
   const u = uName(), runs = L.list.length, E = eff(), U = uLen();
   const weeksSpan = Math.max(1, L.weeks.length);
@@ -2233,32 +2427,32 @@ function logHTML(L) {
     </div>
     ${L.trend ? `<p class="note" style="font-size:13px">${L.trend.late < L.trend.early ? tx('📉 <b>Getting faster!</b>', '<b>Getting faster.</b>') : '<b>Pace trend:</b>'} Average pace went from <b>${fmtPace(L.trend.early)}</b> to <b>${fmtPace(L.trend.late)}</b> /${u} between the first and second half of this log.</p>` : ''}
     ${goalBits.length ? `<div class="subt">Goals</div><div class="zones">${goalBits.join('')}</div>` : `<p class="note">Set weekly or yearly distance goals under Settings to track them here.</p>`}`,
-    { bar: 'hot' });
+    { k: 'totals', bar: 'hot' });
 
   // calendar
   const calMax = Math.max(...L.cal.map(c => c.dist)) || 1;
   const calCells = L.cal.map(c => `<i style="background:${c.dist ? ramp(0.2 + 0.8 * c.dist / calMax) : 'var(--cal-empty)'}" data-tip="<b>${fmtDate(c.date)}</b><br>${c.dist ? fmtDist(c.dist) + ' ' + u : 'rest day'}"></i>`).join('');
   h += win(tx('📅 CALENDAR.EXE', 'Activity calendar'), `<div class="cal" role="img" aria-label="Daily distance calendar for the last 53 weeks">${calCells}</div>
-    <div class="calkey"><span>less</span>${[0, .25, .5, .75, 1].map(f => `<i style="background:${f ? ramp(0.2 + 0.8 * f) : 'var(--cal-empty)'}"></i>`).join('')}<span>more</span><span style="margin-left:12px">Each column is a week (Mon–Sun), last 53 weeks.</span></div>`, { sub: tx('', 'last 53 weeks') });
+    <div class="calkey"><span>less</span>${[0, .25, .5, .75, 1].map(f => `<i style="background:${f ? ramp(0.2 + 0.8 * f) : 'var(--cal-empty)'}"></i>`).join('')}<span>more</span><span style="margin-left:12px">Each column is a week (Mon–Sun), last 53 weeks.</span></div>`, { k: 'cal', sub: tx('', 'last 53 weeks') });
 
   const metrics = [['dist', 'Distance'], ['time', 'Time'], ['elev', 'Elevation'], ['load', 'Relative effort']];
   h += win(tx('📊 WEEKLY.EXE', 'Weekly totals'), `
     <div class="toolbar"><span class="seg" role="group" aria-label="Weekly metric">${metrics.map(([k, l]) => `<button class="btn small ${S.weekMetric === k ? 'on' : ''}" type="button" data-week="${k}" aria-pressed="${S.weekMetric === k}">${l}</button>`).join('')}</span></div>
-    ${crt('cWeeks', '', 'Weekly totals bar chart')}<p class="note">Weeks start Monday${L.weeks.length > 52 ? '; showing the latest 52' : ''}.${S.set.goalWeek && S.weekMetric === 'dist' ? ' Dashed line = weekly goal.' : ''}</p>`);
+    ${crt('cWeeks', '', 'Weekly totals bar chart')}<p class="note">Weeks start Monday${L.weeks.length > 52 ? '; showing the latest 52' : ''}.${S.set.goalWeek && S.weekMetric === 'dist' ? ' Dashed line = weekly goal.' : ''}</p>`, { k: 'weekly' });
 
   h += `<div class="grid2">
     ${win(tx('💪 FITNESS.EXE', 'Fitness & freshness'), `
       <div class="chartlab"><span class="legend"><span>${sw('--c-fit')}fitness (42-day load)</span><span>${sw('--c-fat')}fatigue (7-day load)</span></span></div>${crt('cFit', 'short', 'Fitness and fatigue over time')}
       <div class="chartlab">Form <span class="legend">fitness − fatigue · above 0 = fresh</span></div>${crt('cForm', 'short', 'Form over time')}
-      <p class="note">Built from each run's relative effort (heart-rate based when available). Now: fitness ${Math.round(lastFit.ctl)}, fatigue ${Math.round(lastFit.atl)}, form ${Math.round(lastFit.tsb)} (${formWord(lastFit.tsb)}).</p>`, { bar: 'cool' })}
+      <p class="note">Built from each run's relative effort (heart-rate based when available). Now: fitness ${Math.round(lastFit.ctl)}, fatigue ${Math.round(lastFit.atl)}, form ${Math.round(lastFit.tsb)} (${formWord(lastFit.tsb)}).</p>`, { k: 'fit', bar: 'cool' })}
     ${win(tx('📈 PROGRESS.EXE', 'Year progress'), `
       <div class="chartlab"><span class="legend"><span>${sw('--c-cur')}${L.progress.year}</span>${L.progress.prev ? `<span>${sw('--c-prev')}${L.progress.year - 1}</span>` : ''}</span></div>${crt('cProg', '', 'Cumulative distance by year')}
-      <p class="note">Cumulative ${u} through the year${L.progress.prev ? ', this year vs last' : ''}.</p>`, { bar: 'grape' })}
+      <p class="note">Cumulative ${u} through the year${L.progress.prev ? ', this year vs last' : ''}.</p>`, { k: 'prog', bar: 'grape' })}
   </div>`;
 
   h += `<div class="grid2">
-    ${win(tx('📉 PACE_TREND.OSC', 'Pace trend'), `<div class="chartlab"><span class="legend"><span>${sw('--c-dot', 1)}each run</span><span>${sw('--c-avg')}5-run average</span></span></div>${crt('cTrend', '', 'Pace of each run over time')}`, { bar: 'cool', sub: tx('', `min/${u} · up = faster`) })}
-    ${win(tx('🗓️ MONTHLY.DAT', 'Monthly distance'), crt('cMonths', '', 'Monthly distance'), { bar: 'grape', sub: tx('', u) })}
+    ${win(tx('📉 PACE_TREND.OSC', 'Pace trend'), `<div class="chartlab"><span class="legend"><span>${sw('--c-dot', 1)}each run</span><span>${sw('--c-avg')}5-run average</span></span></div>${crt('cTrend', '', 'Pace of each run over time')}`, { k: 'trend', bar: 'cool', sub: tx('', `min/${u} · up = faster`) })}
+    ${win(tx('🗓️ MONTHLY.DAT', 'Monthly distance'), crt('cMonths', '', 'Monthly distance'), { k: 'months', bar: 'grape', sub: tx('', u) })}
   </div>`;
 
   // PRs & predictions
@@ -2269,34 +2463,31 @@ function logHTML(L) {
   const predBody = L.predictions.length ? `<div class="sunk"><table><thead><tr><th>Race</th><th>Predicted</th><th>Pace /${u}</th><th class="l">Based on</th></tr></thead><tbody>
     ${L.predictions.map(p => `<tr><td>${p.label}</td><td><b>${fmtDur(p.time)}</b></td><td>${fmtPace(p.time / (p.D / U))}</td><td class="l">${fmtDist(p.from.D, 1)} ${u} in ${fmtDur(p.from.time)} · ${fmtShortY(p.from.run.date)}</td></tr>`).join('')}
     </tbody></table></div><p class="note">From your best efforts in the last 120 days (Riegel formula). Longer races assume you've trained for the distance.</p>` : '<p class="empty">Not enough data yet.</p>';
-  h += `<div class="grid2">${win(tx('🥇 RECORDS.DAT', 'Personal records'), prBody, { bar: 'hot' })}${win(tx('🔮 PREDICT.EXE', 'Race predictions'), predBody, { bar: 'cool' })}</div>`;
+  h += `<div class="grid2">${win(tx('🥇 RECORDS.DAT', 'Personal records'), prBody, { k: 'prs', bar: 'hot' })}${win(tx('🔮 PREDICT.EXE', 'Race predictions'), predBody, { k: 'pred', bar: 'cool' })}</div>`;
 
-  let right = win(tx('📅 RUN_DAYS.DAT', 'Distance by weekday'), crt('cDow', 'short', 'Distance by weekday'), { bar: 'grape', sub: tx('', u) });
+  let right = win(tx('📅 RUN_DAYS.DAT', 'Distance by weekday'), crt('cDow', 'short', 'Distance by weekday'), { k: 'dow', bar: 'grape', sub: tx('', u) });
   if (L.gear.length) right += win(tx('👟 GEAR.DAT', 'Shoes & gear'), `<div class="sunk"><table><thead><tr><th class="l">Gear</th><th>Distance</th><th>Runs</th><th>Last used</th></tr></thead><tbody>
-    ${L.gear.map(g => `<tr><td class="l">${esc(g.name)}</td><td>${fmtDist(g.dist, 0)} ${u}</td><td>${g.runs}</td><td>${fmtShortY(g.last)}</td></tr>`).join('')}</tbody></table></div><p class="note">Running shoes usually last about 300–500 miles (500–800 km).</p>`, { bar: 'cool' });
-  const heat = L.heat.length >= 2 ? win(tx('🔥 HEATMAP.EXE', 'Personal heatmap'), `${mapBox('cHeat', 'tall', 'Overlay of all your routes')}<p class="note">All your GPS routes around your most common area, layered on top of each other. Brighter = run more often. Drag to pan, scroll to zoom.</p>`, { bar: 'hot' }) : '';
+    ${L.gear.map(g => `<tr><td class="l">${esc(g.name)}</td><td>${fmtDist(g.dist, 0)} ${u}</td><td>${g.runs}</td><td>${fmtShortY(g.last)}</td></tr>`).join('')}</tbody></table></div><p class="note">Running shoes usually last about 300–500 miles (500–800 km).</p>`, { k: 'gear', bar: 'cool' });
+  const heat = L.heat.length >= 2 ? win(tx('🔥 HEATMAP.EXE', 'Personal heatmap'), `${mapBox('cHeat', 'tall', 'Overlay of all your routes')}<p class="note">All your GPS routes around your most common area, layered on top of each other. Brighter = run more often. Drag to pan, scroll to zoom.</p>`, { k: 'heat', bar: 'hot' }) : '';
   h += `<div class="grid2">${heat || ''}<div>${right}</div></div>`;
 
   if (L.segs.length) {
     h += win(tx('🏁 SEGMENTS.EXE', 'Your segments'), L.segs.map(({ seg, efforts }) => `
       <div class="subt">${esc(seg.name)} <span class="note" style="font-weight:normal">${fmtDist(seg.len)} ${u} · ${efforts.length} effort${efforts.length === 1 ? '' : 's'}</span> <button class="btn small" type="button" data-delseg="${esc(seg.id)}">Delete</button></div>
-      ${efforts.length ? `<div class="sunk" style="max-height:200px"><table><thead><tr><th>#</th><th>Time</th><th>Pace /${u}</th><th>Date</th></tr></thead><tbody>${efforts.slice(0, 10).map((e, i) => `<tr data-open="${e.run.idx}"><td>${i + 1}${medal(i + 1)}</td><td>${fmtDur(e.time)}</td><td>${fmtPace(e.time / (seg.len / U))}</td><td>${fmtShortY(e.run.date)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No efforts in the loaded runs.</p>'}`).join(''), { sub: tx('', 'your personal leaderboards') });
+      ${efforts.length ? `<div class="sunk" style="max-height:200px"><table><thead><tr><th>#</th><th>Time</th><th>Pace /${u}</th><th>Date</th></tr></thead><tbody>${efforts.slice(0, 10).map((e, i) => `<tr data-open="${e.run.idx}"><td>${i + 1}${medal(i + 1)}</td><td>${fmtDur(e.time)}</td><td>${fmtPace(e.time / (seg.len / U))}</td><td>${fmtShortY(e.run.date)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No efforts in the loaded runs.</p>'}`).join(''), { k: 'mysegs', sub: tx('', 'your personal leaderboards') });
   }
 
   // Years + all runs
   h += win(tx('📆 YEARS.TXT', 'Year by year'), `<div class="sunk"><table><thead><tr><th>Year</th><th>Runs</th><th>Distance</th><th>Time</th><th>Elevation</th><th>Longest</th></tr></thead><tbody>
-    ${L.years.map(y => `<tr><td>${y.y}</td><td>${y.runs}</td><td>${fmtDist(y.dist, 0)} ${u}</td><td>${fmtDur(y.time)}</td><td>${fmtElev(y.elev)} ${eName()}</td><td>${fmtDist(y.longest)} ${u}</td></tr>`).join('')}</tbody></table></div>`);
+    ${L.years.map(y => `<tr><td>${y.y}</td><td>${y.runs}</td><td>${fmtDist(y.dist, 0)} ${u}</td><td>${fmtDur(y.time)}</td><td>${fmtElev(y.elev)} ${eName()}</td><td>${fmtDist(y.longest)} ${u}</td></tr>`).join('')}</tbody></table></div>`, { k: 'years' });
 
   const cols = [['date', 'Date'], ['title', 'Name'], ['dist', 'Distance'], ['time', 'Time'], ['pace', `Pace /${u}`], ['asc', 'Elev'], ['hr', 'HR'], ['load', 'Effort']];
-  const sorted = [...L.list].sort((a, b) => {
-    const k = S.sortKey, va = k === 'date' ? a.date : k === 'title' ? a.title.toLowerCase() : a[k] ?? -1, vb = k === 'date' ? b.date : k === 'title' ? b.title.toLowerCase() : b[k] ?? -1;
-    return (va < vb ? -1 : va > vb ? 1 : 0) * S.sortDir;
-  });
+  const sorted = sortedRuns(L);
   const shown = S.showAll ? sorted : sorted.slice(0, 25);
-  h += win(tx('🗂️ ALL_RUNS.TXT', 'All runs'), `<div class="sunk" style="max-height:560px"><table><thead><tr>${cols.map(([k, l], i) => `<th class="${i < 2 ? 'l' : ''}" data-sort="${k}" aria-sort="${S.sortKey === k ? (S.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${l}${S.sortKey === k ? (S.sortDir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead><tbody>
-    ${shown.map(r => `<tr ${r.hasTrack ? `data-open="${r.idx}" title="Open run details"` : ''}><td class="l">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}${r.trk ? `<span class="note" data-geo="${geoKey(r.trk.lat[0], r.trk.lon[0])}">${S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])] ? ' · ' + esc(S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])]) : ''}</span>` : ''}</td><td>${fmtDist(r.dist)}</td><td>${fmtDur(r.time)}</td><td>${fmtPace(r.pace)}</td><td>${r.asc != null ? fmtElev(r.asc) : '--'}</td><td>${r.hr ? Math.round(r.hr) : '--'}</td><td>${r.load ? Math.round(r.load) : '--'}</td></tr>`).join('')}
+  h += win(tx('🗂️ ALL_RUNS.TXT', 'All runs'), `<div class="sunk runlist" style="max-height:560px"><table><thead><tr>${cols.map(([k, l], i) => `<th class="${i < 2 ? 'l' : ''}" data-sort="${k}" aria-sort="${S.sortKey === k ? (S.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${l}${S.sortKey === k ? (S.sortDir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead><tbody>
+    ${shown.map(r => `<tr class="${r.key === S.lastKey ? 'cur' : ''}" ${r.hasTrack ? `data-open="${r.idx}" title="Open run details"` : ''}><td class="l">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}${r.trk ? `<span class="note" data-geo="${geoKey(r.trk.lat[0], r.trk.lon[0])}">${S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])] ? ' · ' + esc(S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])]) : ''}</span>` : ''}</td><td>${fmtDist(r.dist)}</td><td>${fmtDur(r.time)}</td><td>${fmtPace(r.pace)}</td><td>${r.asc != null ? fmtElev(r.asc) : '--'}</td><td>${r.hr ? Math.round(r.hr) : '--'}</td><td>${r.load ? Math.round(r.load) : '--'}</td></tr>`).join('')}
     </tbody></table></div>
-    <div class="actions">${L.list.length > 25 ? `<button class="btn small" type="button" data-action="showall">${S.showAll ? 'Show fewer' : `Show all ${L.list.length}`}</button>` : ''}<span class="note" style="margin:0">${L.hasTracks ? 'Click a run to open its full analysis. ' : ''}Click a column to sort.</span></div>`, { sub: tx('', `${L.list.length} total`) });
+    <div class="actions">${L.list.length > 25 ? `<button class="btn small" type="button" data-action="showall">${S.showAll ? 'Show fewer' : `Show all ${L.list.length}`}</button>` : ''}<span class="note" style="margin:0">${L.hasTracks ? 'Click a run to open its full analysis. ' : ''}Click a column to sort.</span></div>`, { k: 'runs', sub: tx('', `${L.list.length} total`) });
   h += notepad();
   return h;
 }
@@ -2881,10 +3072,11 @@ function drawPlan(c, cfg, g, w, h) {
   }
 }
 function openPlanner() {
+  savePlace();
   if (S.view !== 'plan') S.prevView = S.view;
-  S.view = 'plan';
+  S.view = 'plan'; S.settingsOpen = false;
   render();
-  $('#results').scrollIntoView({ behavior: 'auto' });
+  if (S.L || !modern()) toTop(); else $('#results').scrollIntoView();
 }
 
 /* ---------- Strava ---------- */
@@ -2995,11 +3187,12 @@ async function loadStravaList(saved) {
   S.L = analyzeLog();
   document.body.classList.add('has-data');
   S.view = S.runs.length ? 'log' : null;
+  Object.assign(S, { settingsOpen: false, tab: 'runs', scroll: {}, lastKey: null });
   render();
   const det = tracks.filter(r => r.best).length;
   setMsg(`Loaded ${S.runs.length} runs from Strava${det < tracks.length ? ` · ${det} with full details (open a run, or use “Download run details” in Strava sync)` : ''}`, 'ok');
   renderStravaBox();
-  $('#results').scrollIntoView({ behavior: 'auto' });
+  toTop();
 }
 async function stravaBulk() {
   const saved = await IDB.get('strava:list');
@@ -3085,7 +3278,14 @@ function stravaSegmentsHTML(act) {
 
 /* ============================ WIRING ============================ */
 
-function setMsg(text, cls) { const m = $('#msg'); m.textContent = text; m.className = 'msg ' + (cls || ''); }
+let msgT;
+function setMsg(text, cls) {
+  const m = $('#msg');
+  m.textContent = text; m.className = 'msg ' + (cls || '');
+  clearTimeout(msgT);
+  // Once runs are loaded the modern look floats this message, so clear good news after a moment.
+  if (cls === 'ok' && modern()) msgT = setTimeout(() => { m.textContent = ''; }, 6000);
+}
 
 async function ingest(fileList) {
   const files = [...fileList];
@@ -3126,6 +3326,7 @@ async function ingest(fileList) {
     buildRuns();
     S.L = analyzeLog();
     document.body.classList.add('has-data');
+    Object.assign(S, { settingsOpen: false, tab: 'runs', runTab: 'overview', scroll: {}, lastKey: null });
     if (S.runs.length === 1 && S.runs[0].hasTrack) openRun(0, true);
     else { S.view = 'log'; render(); }
     const total = S.runs.reduce((s, r) => s + r.dist, 0);
@@ -3133,7 +3334,7 @@ async function ingest(fileList) {
       ? tx(`✔ Loaded ${S.label}: ${fmtDist(total)} ${uName()}. Scroll down, dude!`, `Loaded ${S.label} · ${fmtDist(total)} ${uName()}`)
       : tx(`✔ Loaded ${S.runs.length} runs (${fmtDist(total, 0)} ${uName()})! Scroll down, dude!`, `Loaded ${S.runs.length} runs · ${fmtDist(total, 0)} ${uName()}${S.failed ? ` · ${S.failed} file(s) skipped` : ''}`), 'ok');
     bumpOdo(total);
-    $('#results').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    toTop(matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
   } catch (e) {
     console.error(e);
     setMsg(tx('✖ ', '') + (e.message || e), 'err');
@@ -3161,9 +3362,11 @@ async function openRun(idx, initial) {
     if (dem && S.demOn[key]) { applyDEM(S.curParsed, dem, true); S.cur = analyzeTrack(S.curParsed); }
     const surf = await IDB.get('surf:' + key);
     S.surface = surf ? { key, t: surf } : null;
-    S.view = 'run'; S.sel = null; S.hoverX = null; S.splitTab = 'splits';
+    if (!initial) savePlace();
+    if (S.view !== 'run') S.runTab = 'overview';
+    S.view = 'run'; S.sel = null; S.hoverX = null; S.splitTab = 'splits'; S.settingsOpen = false; S.lastKey = r.key;
     render();
-    if (!initial) $('#results').scrollIntoView({ behavior: 'auto' });
+    if (!initial) toTop();
   } catch (e) { console.error(e); setMsg((e.message || e), 'err'); }
 }
 function recompute() {
@@ -3197,10 +3400,13 @@ function download() {
   const base = (S.view === 'run' && S.curRun?.fileName && S.curRun.fileName !== 'Strava' ? S.curRun.fileName : S.view === 'run' ? S.cur.title : S.label).replace(/\.[^.]+$/, '').replace(/[^\w.-]+/g, '-') || 'run';
   saveFile(txt.replace(/\r?\n/g, '\r\n'), `${base}-summary.txt`, 'text/plain;charset=utf-8');
 }
+// The modern look hides the load panel once runs are loaded, so its status message lives outside it.
+function placeMsg() { if (modern()) $('#loader').after($('#msg')); else $('#loader .hint').before($('#msg')); }
 function setUI(ui) {
   S.ui = ui; root.dataset.ui = ui;
   try { localStorage.setItem('rom-ui', ui); } catch (e) {}
   document.title = ui === 'retro' ? 'RUN-O-MATIC 3000' : 'Run-o-matic';
+  placeMsg();
   TH = null;
   render();
 }
@@ -3266,7 +3472,12 @@ document.addEventListener('click', async ev => {
   else if (act === 'planback') { S.view = S.prevView; S.prevView = null; render(); }
   else if (act === 'dem') toggleDEM();
   else if (act === 'surface') loadSurface();
-  else if (act === 'back') { S.view = 'log'; S.cur = null; S.curRun = null; S.detail = null; S.sel = null; render(); $('#results').scrollIntoView({ behavior: 'auto' }); }
+  else if (act === 'back') goLog();
+  else if (act === 'closesettings') { S.settingsOpen = false; render(); restorePlace(); }
+  else if (act === 'openfiles') $('#file').click();
+  else if (t.dataset.page) goPage(t.dataset.page);
+  else if (t.dataset.runtab) { S.runTab = t.dataset.runtab; renderNav(); showTab(); redrawIn($('#results')); scrollTo(0, 0); }
+  else if (t.dataset.foldall) $$('#results [data-fold]').forEach(b => toggleFold(b.dataset.fold, t.dataset.foldall === '1'));
   else if (act === 'showall') { S.showAll = !S.showAll; render(); }
   else if (act === 'clearsel') { S.sel = null; redrawGroup('run'); updateSel(); }
   else if (act === 'saveseg') {
@@ -3305,6 +3516,18 @@ document.addEventListener('change', e => {
   else if (e.target.id === 'planSnap') { S.plan.snap = e.target.checked; savePlan(); }
   else if (e.target.id === 'planName') { S.plan.name = e.target.value; savePlan(); }
 });
+$('#msg').addEventListener('click', () => { if (modern()) $('#msg').textContent = ''; });
+placeMsg();
+$('#layoutSel').addEventListener('change', e => {
+  S.layout = e.target.value; LS.set('rom-layout', S.layout);
+  S.scroll = {};
+  render();
+  scrollTo(0, 0);
+});
+const foldBar = e => e.target.closest('[data-fold]');
+document.addEventListener('click', e => { const b = foldBar(e); if (b) toggleFold(b.dataset.fold); });
+document.addEventListener('keydown', e => { const b = foldBar(e); if (b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleFold(b.dataset.fold); } });
+addEventListener('resize', () => root.style.setProperty('--bar', $('.topbar').offsetHeight + 'px'));
 document.addEventListener('pointerover', e => { const el = e.target.closest && e.target.closest('[data-tip]'); if (el) showTip(el.dataset.tip, e); });
 document.addEventListener('pointerout', e => { if (e.target.closest && e.target.closest('[data-tip]')) hideTip(); });
 
