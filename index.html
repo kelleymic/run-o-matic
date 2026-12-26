@@ -426,6 +426,26 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
 @media (max-width:480px){ .brand{font-size:0; gap:0} .small-label{font-size:0; gap:0} }
 .modern-foot{text-align:center; color:var(--muted); font-size:12px; padding:8px 16px 32px}
 }
+
+/* =====================================================================
+   DATE RANGE & FULL VIEW (both looks)
+   ===================================================================== */
+.rangebar{display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; flex-basis:100%; font-size:13px}
+.rangebar .field{width:auto; padding:3px 6px}
+.rangebar label{white-space:nowrap}
+:root[data-ui="modern"] .rangebar{color:var(--muted); order:5}
+:root[data-ui="retro"] .rangebar{background:var(--gray); padding:8px 12px; margin:0 0 24px; border:2px solid; border-color:#fff #404040 #404040 #fff}
+.titlebar .t{flex:1}
+.titlebar .fullbtn{flex:none; padding:1px 8px; font-size:11px; font-weight:500}
+:root[data-ui="modern"] .titlebar .fullbtn{color:var(--muted)}
+body.has-full{overflow:hidden}
+:root .win.full{position:fixed !important; z-index:15; top:var(--bar,0px) !important; left:0; right:0; bottom:0; margin:0; border-radius:0; overflow:auto; box-shadow:none}
+:root .win.full .titlebar{position:sticky; top:0; z-index:3; border-radius:0; cursor:default}
+:root[data-ui="modern"] .win.full .titlebar{background:var(--card); padding-bottom:10px}
+:root .win.full .titlebar .t::before{display:none}
+:root .win.full canvas{height:max(180px,calc((100vh - var(--bar,0px) - 200px) / var(--n,1)))}
+:root .win.full .sunk, :root .win.full .notepad{max-height:none !important}
+:root .win.full .cal{--cell:clamp(11px,calc((100vw - 60px) / 53 - 3px),30px)}
 </style>
 </head>
 <body>
@@ -447,6 +467,13 @@ a.ext{color:inherit; text-decoration:underline; text-underline-offset:2px}
     <button class="btn ghost small" type="button" data-action="ui" title="Switch to the 90s retro look">Retro mode</button>
   </div>
   <div class="runbar" id="runBar"></div>
+  <div class="rangebar" id="rangeBar" hidden>
+    <button class="btn small" type="button" data-range="older" aria-label="Previous year">‹</button>
+    <label>Show <select class="field" id="rangeSel"></select></label>
+    <button class="btn small" type="button" data-range="newer" aria-label="Next year">›</button>
+    <span id="rangeDates" hidden><label>From <input class="field" type="date" id="rangeFrom"></label> <label>to <input class="field" type="date" id="rangeTo"></label></span>
+    <span id="rangeCount" role="status"></span>
+  </div>
 </header>
 
 <main>
@@ -540,6 +567,7 @@ const S = {
   skipped: 0, failed: 0, label: '', prof: {}, obsMaxHR: null, estThr: null,
   sel: null, hoverX: null, weekMetric: 'dist', splitTab: 'splits', sortKey: 'date', sortDir: -1, showAll: false, odo: 0,
   layout: LS.get('rom-layout', 'tabs'), folds: LS.get('rom-folds', {}), tab: 'runs', runTab: 'overview', settingsOpen: false, scroll: {}, lastKey: null,
+  all: [], range: { mode: 'all', from: null, to: null }, full: null, fullY: 0,   // all = every loaded run; runs = those inside the date range
 };
 const tx = (retro, modern) => S.ui === 'retro' ? retro : modern;
 
@@ -713,19 +741,18 @@ async function unzip(blob) {
   return out;
 }
 const WANT = /\.(fit|gpx|tcx|csv)(\.gz)?$|\.zip$/i;
-async function expand(blob, name, items, depth) {
+async function expand(blob, name, onItem, depth) {
   const lower = name.toLowerCase();
   if (lower.endsWith('.zip')) {
     if (depth > 3) return;
     for (const e of await unzip(blob)) {
       if (e.name.endsWith('/') || !WANT.test(e.name) || /__MACOSX|\/\._/.test(e.name)) continue;
-      try { await expand(new Blob([await e.read()]), e.name, items, depth + 1); } catch (err) { S.failed++; }
+      try { await expand(new Blob([await e.read()]), e.name, onItem, depth + 1); } catch (err) { S.failed++; }
     }
   } else if (lower.endsWith('.gz')) {
-    await expand(new Blob([await inflate(new Uint8Array(await blob.arrayBuffer()), 'gzip')]), name.slice(0, -3), items, depth);
+    await expand(new Blob([await inflate(new Uint8Array(await blob.arrayBuffer()), 'gzip')]), name.slice(0, -3), onItem, depth);
   } else if (/\.(fit|gpx|tcx|csv)$/.test(lower)) {
-    items.push({ name: name.split('/').pop(), data: new Uint8Array(await blob.arrayBuffer()) });
-    if (items.length % 25 === 0) { setMsg(tx('⌛ Unpacking… ', 'Unpacking… ') + items.length + ' files found'); await tick(); }
+    await onItem({ name: name.split('/').pop(), data: new Uint8Array(await blob.arrayBuffer()) });
   }
 }
 
@@ -866,6 +893,7 @@ function parseFIT(input) {
     }
   }
   while (pos < end) {
+    if (fileType != null && fileType !== 4) break;   // not an activity: nothing to read
     const h = u8[pos++];
     if (h & 0x80) {
       const off = h & 0x1f;
@@ -1295,11 +1323,17 @@ function buildRuns() {
   }
   runs.sort((a, b) => a.date - b.date);
   runs.forEach((r, i) => { r.idx = i; });
-  S.runs = runs;
+  S.all = runs;
   S.skippedAll = skipped;
   S.obsMaxHR = null;
   const mx = runs.map(r => r.maxhr).filter(v => v > 100 && v < 230);
-  if (mx.length) S.obsMaxHR = Math.max(...mx);
+  if (mx.length) S.obsMaxHR = maxOf(mx);
+  applyRange();
+}
+// Everything on screen is worked out from S.runs, so the date range only has to be applied here.
+function applyRange() {
+  const { from, to } = S.range, runs = S.all.filter(r => (!from || r.date >= from) && (!to || r.date <= to));
+  S.runs = runs;
   // Threshold estimate: best 1-hour-equivalent speed (Riegel) from recent efforts >= 3 km
   const last = runs.length ? runs[runs.length - 1].date.getTime() : 0;
   const est = pool => {
@@ -1324,7 +1358,7 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 function analyzeLog() {
   const list = S.runs, E = eff(), U = uLen();
   if (!list.length) return null;
-  for (const r of list) { r.load = runLoad(r, E); r.pace = r.time / (r.dist / U); }
+  for (const r of S.all) { r.load = runLoad(r, E); r.pace = r.time / (r.dist / U); }
   const totalD = list.reduce((s, r) => s + r.dist, 0), totalT = list.reduce((s, r) => s + r.time, 0);
   let hrS = 0, hrT = 0, asc = 0, ascN = 0;
   for (const r of list) {
@@ -1357,20 +1391,26 @@ function analyzeLog() {
   // days (calendar + fitness)
   const days = new Map();
   for (const r of list) { const k = dayKey(r.date); const d = days.get(k) || { dist: 0, load: 0, runs: 0 }; d.dist += r.dist; d.load += r.load; d.runs++; days.set(k, d); }
-  const calEnd = new Date(weekStart(lastD)); calEnd.setDate(calEnd.getDate() + 6);
+  const now = new Date(), { from: rFrom, to: rTo } = S.range;
+  const calEnd = new Date(weekStart(rTo ? new Date(Math.max(lastD, Math.min(rTo, now))) : lastD)); calEnd.setDate(calEnd.getDate() + 6);
   const calStart = new Date(calEnd); calStart.setDate(calStart.getDate() - 53 * 7 + 1);
   const cal = [];
   for (const d = new Date(calStart); d <= calEnd; d.setDate(d.getDate() + 1)) cal.push({ date: new Date(d), dist: days.get(dayKey(d))?.dist || 0 });
 
-  // fitness & freshness (CTL 42 d / ATL 7 d exponential averages of daily load)
+  // fitness & freshness (CTL 42 d / ATL 7 d exponential averages of daily load). Runs before the
+  // range still count towards the starting values, so a single year doesn't begin from zero.
   const fit = { x: [], ctl: [], atl: [], tsb: [] };
   let ctl = 0, atl = 0;
-  const fitEnd = new Date(Math.max(lastD.getTime(), Math.min(Date.now(), lastD.getTime() + 60 * 864e5)));
-  for (const d = new Date(first.getFullYear(), first.getMonth(), first.getDate()); d <= fitEnd; d.setDate(d.getDate() + 1)) {
-    const load = days.get(dayKey(d))?.load || 0;
-    fit.tsb.push(ctl - atl);
+  const loads = new Map();
+  for (const r of S.all) { const k = dayKey(r.date); loads.set(k, (loads.get(k) || 0) + r.load); }
+  const start0 = S.all[0].date, fitFrom = rFrom && rFrom > start0 ? rFrom : new Date(first.getFullYear(), first.getMonth(), first.getDate());
+  let fitEnd = new Date(Math.max(lastD, Math.min(now, lastD.getTime() + 60 * 864e5)));
+  if (rTo && rTo < fitEnd) fitEnd = rTo;
+  for (const d = new Date(start0.getFullYear(), start0.getMonth(), start0.getDate()); d <= fitEnd; d.setDate(d.getDate() + 1)) {
+    const load = loads.get(dayKey(d)) || 0, form = ctl - atl;
     ctl += (load - ctl) / 42; atl += (load - atl) / 7;
-    fit.x.push(d.getTime()); fit.ctl.push(ctl); fit.atl.push(atl);
+    if (d < fitFrom) continue;
+    fit.tsb.push(form); fit.x.push(d.getTime()); fit.ctl.push(ctl); fit.atl.push(atl);
   }
 
   // progress: cumulative distance by day of year, latest year vs previous
@@ -1427,7 +1467,7 @@ function analyzeLog() {
   const thisWeek = byWeek.get(weekStart(refDay).getTime()) || { dist: 0, runs: 0 };
   const yearDist = list.filter(r => r.date.getFullYear() === refDay.getFullYear()).reduce((s, r) => s + r.dist, 0);
   const yearFrac = (doy(refDay) + 1) / (new Date(refDay.getFullYear(), 11, 31).getDate() === 31 ? (refDay.getFullYear() % 4 === 0 ? 366 : 365) : 365);
-  const goals = { week: thisWeek.dist, weekStart: weekStart(refDay), year: yearDist, yearNum: refDay.getFullYear(), yearFrac };
+  const goals = { current: refDay === today, week: thisWeek.dist, weekStart: weekStart(refDay), year: yearDist, yearNum: refDay.getFullYear(), yearFrac };
 
   // segments leaderboards (your own efforts)
   const segs = S.segments.map(seg => {
@@ -1440,7 +1480,7 @@ function analyzeLog() {
   return {
     list, skipped: S.skippedAll, totalD, totalT, avgPace: totalT / (totalD / U), avgHR: hrT ? hrS / hrT : null, asc: ascN ? asc : null,
     longest, fastest, weeks, bestWeek, streak, dow, roll, trend, cal, fit, progress, months, years, prs, predictions, gear, goals, segs,
-    from: first, to: lastD, heat: list.filter(r => r.trk), hasTracks: list.some(r => r.hasTrack), loadTotal: list.reduce((s, r) => s + r.load, 0),
+    from: first, to: lastD, calEnd, past: !!rTo && rTo < now, heat: list.filter(r => r.trk), hasTracks: list.some(r => r.hasTrack), loadTotal: list.reduce((s, r) => s + r.load, 0),
   };
 }
 
@@ -2001,7 +2041,7 @@ function drawHeat(c, cfg, g, w, h) {
 
 const win = (title, body, o = {}) => `
   <section class="win ${o.cls || ''}"${o.k ? ` data-sec="${o.k}"` : ''}${o.id ? ` id="${o.id}"` : ''}>
-    <div class="titlebar ${o.bar || ''}"><span class="t">${title}${o.sub ? ` <small>${o.sub}</small>` : ''}</span><span class="tb-btns" aria-hidden="true"><i>_</i><i>□</i><i>×</i></span></div>
+    <div class="titlebar ${o.bar || ''}"><span class="t">${title}${o.sub ? ` <small>${o.sub}</small>` : ''}</span>${o.k ? `<button class="btn small fullbtn" type="button" data-full="${o.k}">Full view</button>` : ''}<span class="tb-btns" aria-hidden="true"><i>_</i><i>□</i><i>×</i></span></div>
     <div class="win-body">${body}</div>
   </section>`;
 const stat = (k, v, unit = '', sub = '') =>
@@ -2031,18 +2071,24 @@ function render() {
   hideTip();
   TH = null;
   const out = $('#results'), list = $('.runlist', out), listY = list ? list.scrollTop : null;
+  renderRange();
   renderNav();
   renderSide();
   if (!S.view) { out.innerHTML = ''; return; }
   if (S.view === 'plan') {
     out.innerHTML = planHTML();
+    applyFull();
     chart($('#cPlan'), { type: 'plan', onClick: planClick, tip: () => '' });
     updatePlanStats();
     return;
   }
   // Lay the sections out before drawing: charts take their size from the page.
-  if (S.view === 'run') { out.innerHTML = runHTML(S.cur); arrange(out); drawRunCharts(S.cur); updateSel(); loadConditions(); }
-  else { out.innerHTML = logHTML(S.L); arrange(out); if (listY != null) $('.runlist', out).scrollTop = listY; drawLogCharts(S.L); fillPlaces(); }
+  if (S.view === 'run') { out.innerHTML = runHTML(S.cur); arrange(out); applyFull(); drawRunCharts(S.cur); updateSel(); loadConditions(); }
+  else if (!S.L) {
+    S.full = null; applyFull();
+    out.innerHTML = win(tx('🗂️ ALL_RUNS.TXT', 'All runs'), `<p class="empty">No runs in these dates. You have ${S.all.length} loaded, from ${fmtDate(S.all[0].date)} to ${fmtDate(S.all[S.all.length - 1].date)}.</p><button class="btn" type="button" data-range="all">Show all dates</button>`);
+    return;
+  } else { out.innerHTML = logHTML(S.L); arrange(out); applyFull(); if (listY != null) $('.runlist', out).scrollTop = listY; drawLogCharts(S.L); fillPlaces(); }
   $('#summaryText').textContent = S.view === 'run' ? runSummary(S.cur) : logSummary(S.L);
 }
 
@@ -2116,13 +2162,13 @@ function showTab() {
   $$('#results [data-sec]').forEach(e => { e.hidden = !e.dataset.on.split(' ').includes(cur); });
 }
 
-const runOrder = () => sortedRuns(S.L).filter(r => r.hasTrack);
+const runOrder = () => !S.L ? [] : sortedRuns(S.L).filter(r => r.hasTrack);
 function renderNav() {
   const main = $('#mainNav'), bar = $('#runBar');
   document.body.dataset.layout = S.layout;
   document.body.classList.toggle('show-settings', S.settingsOpen && modern());
   $('#layoutSel').value = S.layout;
-  if (!S.L) { main.innerHTML = bar.innerHTML = ''; return; }
+  if (!S.all.length) { main.innerHTML = bar.innerHTML = ''; return; }
   const btn = (attr, label, on) => `<button class="btn small" type="button" ${attr}${on ? ' aria-current="page"' : ''}>${label}</button>`;
   const log = !S.settingsOpen && S.view === 'log', logTabs = S.layout === 'fold' ? [['runs', 'Runs & trends']] : S.layout === 'side' ? LOG_TABS.slice(1) : LOG_TABS;
   main.innerHTML = logTabs.map(([k, l]) => btn(`data-page="${k}"`, l, log && (S.layout === 'fold' || logTab() === k))).join('')
@@ -2130,7 +2176,7 @@ function renderNav() {
   if (S.view === 'run' && !S.settingsOpen) {
     const order = runOrder(), i = order.findIndex(r => r.key === S.curRun?.key);
     const step = (r, label) => `<button class="btn small" type="button" ${r ? `data-open="${r.idx}" title="${esc(`${fmtShortY(r.date)} · ${r.title}`)}"` : 'disabled'}>${label}</button>`;
-    bar.innerHTML = (S.runs.length > 1 && S.layout !== 'side' ? `<button class="btn small" type="button" data-action="back">← ${S.layout === 'fold' || S.tab === 'runs' ? 'All runs' : LOG_TABS.find(t => t[0] === S.tab)[1]}</button>` : '')
+    bar.innerHTML = (S.all.length > 1 && S.layout !== 'side' ? `<button class="btn small" type="button" data-action="back">← ${S.layout === 'fold' || S.tab === 'runs' ? 'All runs' : LOG_TABS.find(t => t[0] === S.tab)[1]}</button>` : '')
       + (S.layout === 'fold' ? '' : `<nav class="tabs" aria-label="Sections of this run">${RUN_TABS.map(([k, l]) => btn(`data-runtab="${k}"`, l, S.runTab === k)).join('')}</nav>`)
       + (order.length > 1 ? `<span class="gap"></span>${step(order[i - 1], '‹ Previous')}<span class="pos">${i + 1} of ${order.length}</span>${step(order[i + 1], 'Next ›')}` : '');
   } else bar.innerHTML = S.settingsOpen && S.view === 'run' ? '<button class="btn small" type="button" data-action="closesettings">← Back to this run</button>' : '';
@@ -2150,6 +2196,84 @@ function renderSide() {
   if (cur && (cur.offsetTop < el.scrollTop + 34 || cur.offsetTop + cur.offsetHeight > el.scrollTop + el.clientHeight)) el.scrollTop = cur.offsetTop - el.clientHeight / 2;
 }
 
+/* ---------- date range ---------- */
+const dayStart = (y, m, d) => new Date(y, m, d), dayEnd = (y, m, d) => new Date(y, m, d + 1, 0, 0, 0, -1);
+const parseDay = v => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(v); return m && +m[1] >= 1970 ? [+m[1], m[2] - 1, +m[3]] : null; };
+function rangeOf(mode) {
+  const t = new Date(), today = dayEnd(t.getFullYear(), t.getMonth(), t.getDate());
+  if (/^\d+$/.test(mode)) return { mode, from: dayStart(+mode, 0, 1), to: dayEnd(+mode, 11, 31) };
+  if (mode === '12m') return { mode, from: dayStart(t.getFullYear() - 1, t.getMonth(), t.getDate() + 1), to: today };
+  if (mode === '90d') return { mode, from: dayStart(t.getFullYear(), t.getMonth(), t.getDate() - 89), to: today };
+  return { mode: 'all', from: null, to: null };
+}
+const runYears = () => { const n = new Map(); for (const r of S.all) { const y = r.date.getFullYear(); n.set(y, (n.get(y) || 0) + 1); } return [...n].sort((a, b) => b[0] - a[0]); };
+// A long history opens on its latest year; everything else is one menu choice away.
+function firstRange() {
+  const years = runYears();
+  S.range = rangeOf(S.all.length > 500 && years.length > 1 ? String(years[0][0]) : 'all');
+  applyRange();
+}
+const rangeNote = () => S.runs.length < S.all.length ? ` · showing ${S.range.mode}` : '';
+function setRange(range) {
+  if (!S.all.length) return;
+  S.range = range; S.showAll = false; S.scroll = {}; S.sel = null;
+  applyRange();
+  S.L = analyzeLog();
+  if (S.view === 'run' && !S.runs.some(r => r.key === S.curRun?.key)) Object.assign(S, { view: 'log', cur: null, curRun: null, detail: null, full: null });
+  render();
+}
+function renderRange() {
+  const el = $('#rangeBar'), mode = S.range.mode;
+  el.hidden = !S.all.length || S.view !== 'log' || (S.settingsOpen && modern());
+  if (el.hidden) return;
+  const years = runYears(), opt = (v, l) => `<option value="${v}"${v === mode ? ' selected' : ''}>${l}</option>`;
+  $('#rangeSel').innerHTML = opt('all', `All dates (${S.all.length.toLocaleString()} runs)`) + opt('12m', 'Last 12 months') + opt('90d', 'Last 90 days') + opt('custom', 'Choose dates…')
+    + `<optgroup label="Year">${years.map(([y, n]) => opt(String(y), `${y} (${n.toLocaleString()} run${n === 1 ? '' : 's'})`)).join('')}</optgroup>`;
+  const at = years.findIndex(y => String(y[0]) === mode);
+  for (const [dir, to] of [['older', years[at + 1]], ['newer', years[at - 1]]]) {
+    const b = $(`[data-range="${dir}"]`, el);
+    b.hidden = at < 0; b.disabled = !to; b.title = to ? `Show ${to[0]}` : '';
+  }
+  $('#rangeDates').hidden = mode !== 'custom';
+  if (mode === 'custom') { $('#rangeFrom').value = S.range.from ? dayKey(S.range.from) : ''; $('#rangeTo').value = S.range.to ? dayKey(S.range.to) : ''; }
+  $('#rangeCount').textContent = mode === 'all' ? '' : `${S.runs.length.toLocaleString()} of ${S.all.length.toLocaleString()} runs`;
+}
+function customRange() {
+  const a = parseDay($('#rangeFrom').value), b = parseDay($('#rangeTo').value);
+  if ((!a && $('#rangeFrom').value) || (!b && $('#rangeTo').value)) return;   // still typing the year
+  let lo = a, hi = b;
+  if (a && b && dayStart(...a) > dayStart(...b)) [lo, hi] = [b, a];
+  setRange({ mode: 'custom', from: lo && dayStart(...lo), to: hi && dayEnd(...hi) });
+}
+
+/* ---------- full view: one section fills the tab, below the navigation bar ---------- */
+function setFull(k) {
+  const old = $('.win.full');
+  if (k) S.fullY = scrollY;
+  S.full = k;
+  applyFull();
+  for (const el of [old, $('.win.full')]) if (el) { $$('canvas', el).forEach(c => { c._refit = true; }); redrawIn(el); }
+  if (!k) { scrollTo(0, S.fullY); $('.fullbtn', old)?.focus({ preventScroll: true }); }
+}
+function applyFull() {
+  const old = $('.win.full');
+  if (old) {
+    old.classList.remove('full');
+    $('.fullbtn', old).textContent = 'Full view';
+    if ($('.titlebar', old).dataset.fold) setFold(old, isOpen(old.dataset.sec));
+  }
+  const el = S.full && $(`#results [data-sec="${S.full}"]`);
+  if (!el || el.hidden) S.full = null;
+  else {
+    el.classList.add('full');
+    $('.fullbtn', el).textContent = '✕ Close full view';
+    $('.win-body', el).hidden = false;
+    // The charts on show share the height
+    el.style.setProperty('--n', $$('canvas', el).filter(c => c.getClientRects().length).length || 1);
+  }
+  document.body.classList.toggle('has-full', !!S.full);
+}
+
 // Remember where each page was scrolled to, so going back returns to the same spot.
 const pageKey = () => S.settingsOpen && modern() ? 'settings' : S.view === 'log' ? `log:${modern() && S.layout !== 'fold' ? logTab() : 'all'}` : S.view;
 function savePlace() { S.scroll[pageKey()] = [scrollY, $('#results .runlist')?.scrollTop || 0]; }
@@ -2163,7 +2287,7 @@ function toTop(behavior = 'auto') {
 }
 function goLog(tab) {
   savePlace();
-  Object.assign(S, { settingsOpen: false, view: 'log', prevView: null, cur: null, curRun: null, detail: null, sel: null });
+  Object.assign(S, { settingsOpen: false, full: null, view: 'log', prevView: null, cur: null, curRun: null, detail: null, sel: null });
   if (tab) S.tab = tab;
   render();
   restorePlace();
@@ -2172,7 +2296,9 @@ function goPage(k) {
   if (k === 'plan') { openPlanner(); return; }
   if (k !== 'settings') { goLog(k); return; }
   savePlace();
-  S.settingsOpen = true;
+  S.settingsOpen = true; S.full = null;
+  applyFull();
+  renderRange();
   $('#settings').open = true;
   renderNav();
   scrollTo(0, 0);
@@ -2198,7 +2324,7 @@ function runHTML(A) {
   const stravaLink = run?.stravaId ? ` · <a class="ext" href="https://www.strava.com/activities/${run.stravaId}" target="_blank" rel="noopener">View on Strava ↗</a>` : '';
 
   let h = win(tx('🏆 RUN_STATS.EXE', 'Overview'), `
-    ${many && S.ui === 'retro' ? `<div class="toolbar"><button class="btn small" type="button" data-action="back">← ${tx('BACK TO ALL RUNS', 'All runs')}</button></div>` : ''}
+    ${S.all.length > 1 && S.ui === 'retro' ?`<div class="toolbar"><button class="btn small" type="button" data-action="back">← ${tx('BACK TO ALL RUNS', 'All runs')}</button></div>` : ''}
     <h2 class="headline">${esc(title)}</h2>
     <p class="subhead">${metaBits.map(esc).join(' · ')}<span id="runPlace">${place ? ' · ' + esc(place) : ''}</span>${stravaLink}</p>
     <div class="stats">
@@ -2400,7 +2526,7 @@ function logHTML(L) {
   const goalBits = [];
   if (S.set.goalWeek) {
     const pct = clamp(L.goals.week / S.set.goalWeek * 100, 0, 100);
-    goalBits.push(`<div class="zone"><span class="lab">This week</span><span class="track"><span class="fill" style="width:${pct}%;background:var(--c-cur)"></span></span><span class="val">${fmtDist(L.goals.week, 1)} / ${fmtDist(S.set.goalWeek, 0)} ${u}</span></div>`);
+    goalBits.push(`<div class="zone"><span class="lab">${L.goals.current ? 'This week' : `Week of ${fmtShort(L.goals.weekStart)}`}</span><span class="track"><span class="fill" style="width:${pct}%;background:var(--c-cur)"></span></span><span class="val">${fmtDist(L.goals.week, 1)} / ${fmtDist(S.set.goalWeek, 0)} ${u}</span></div>`);
   }
   if (S.set.goalYear) {
     const pct = clamp(L.goals.year / S.set.goalYear * 100, 0, 100), proj = L.goals.year / L.goals.yearFrac;
@@ -2433,18 +2559,18 @@ function logHTML(L) {
   const calMax = Math.max(...L.cal.map(c => c.dist)) || 1;
   const calCells = L.cal.map(c => `<i style="background:${c.dist ? ramp(0.2 + 0.8 * c.dist / calMax) : 'var(--cal-empty)'}" data-tip="<b>${fmtDate(c.date)}</b><br>${c.dist ? fmtDist(c.dist) + ' ' + u : 'rest day'}"></i>`).join('');
   h += win(tx('📅 CALENDAR.EXE', 'Activity calendar'), `<div class="cal" role="img" aria-label="Daily distance calendar for the last 53 weeks">${calCells}</div>
-    <div class="calkey"><span>less</span>${[0, .25, .5, .75, 1].map(f => `<i style="background:${f ? ramp(0.2 + 0.8 * f) : 'var(--cal-empty)'}"></i>`).join('')}<span>more</span><span style="margin-left:12px">Each column is a week (Mon–Sun), last 53 weeks.</span></div>`, { k: 'cal', sub: tx('', 'last 53 weeks') });
+    <div class="calkey"><span>less</span>${[0, .25, .5, .75, 1].map(f => `<i style="background:${f ? ramp(0.2 + 0.8 * f) : 'var(--cal-empty)'}"></i>`).join('')}<span>more</span><span style="margin-left:12px">Each column is a week (Mon–Sun).</span></div>`, { k: 'cal', sub: tx('', S.range.to ? `53 weeks to ${fmtShortY(L.calEnd)}` : 'last 53 weeks') });
 
   const metrics = [['dist', 'Distance'], ['time', 'Time'], ['elev', 'Elevation'], ['load', 'Relative effort']];
   h += win(tx('📊 WEEKLY.EXE', 'Weekly totals'), `
     <div class="toolbar"><span class="seg" role="group" aria-label="Weekly metric">${metrics.map(([k, l]) => `<button class="btn small ${S.weekMetric === k ? 'on' : ''}" type="button" data-week="${k}" aria-pressed="${S.weekMetric === k}">${l}</button>`).join('')}</span></div>
-    ${crt('cWeeks', '', 'Weekly totals bar chart')}<p class="note">Weeks start Monday${L.weeks.length > 52 ? '; showing the latest 52' : ''}.${S.set.goalWeek && S.weekMetric === 'dist' ? ' Dashed line = weekly goal.' : ''}</p>`, { k: 'weekly' });
+    ${crt('cWeeks', '', 'Weekly totals bar chart')}<p class="note">Weeks start Monday${L.weeks.length > maxWeeks() ? `; showing the latest ${maxWeeks()}` : ''}.${S.set.goalWeek && S.weekMetric === 'dist' ? ' Dashed line = weekly goal.' : ''}</p>`, { k: 'weekly' });
 
   h += `<div class="grid2">
     ${win(tx('💪 FITNESS.EXE', 'Fitness & freshness'), `
       <div class="chartlab"><span class="legend"><span>${sw('--c-fit')}fitness (42-day load)</span><span>${sw('--c-fat')}fatigue (7-day load)</span></span></div>${crt('cFit', 'short', 'Fitness and fatigue over time')}
       <div class="chartlab">Form <span class="legend">fitness − fatigue · above 0 = fresh</span></div>${crt('cForm', 'short', 'Form over time')}
-      <p class="note">Built from each run's relative effort (heart-rate based when available). Now: fitness ${Math.round(lastFit.ctl)}, fatigue ${Math.round(lastFit.atl)}, form ${Math.round(lastFit.tsb)} (${formWord(lastFit.tsb)}).</p>`, { k: 'fit', bar: 'cool' })}
+      <p class="note">Built from each run's relative effort (heart-rate based when available). ${L.past ? 'At the end of these dates' : 'Now'}: fitness ${Math.round(lastFit.ctl)}, fatigue ${Math.round(lastFit.atl)}, form ${Math.round(lastFit.tsb)} (${formWord(lastFit.tsb)}).</p>`, { k: 'fit', bar: 'cool' })}
     ${win(tx('📈 PROGRESS.EXE', 'Year progress'), `
       <div class="chartlab"><span class="legend"><span>${sw('--c-cur')}${L.progress.year}</span>${L.progress.prev ? `<span>${sw('--c-prev')}${L.progress.year - 1}</span>` : ''}</span></div>${crt('cProg', '', 'Cumulative distance by year')}
       <p class="note">Cumulative ${u} through the year${L.progress.prev ? ', this year vs last' : ''}.</p>`, { k: 'prog', bar: 'grape' })}
@@ -2452,7 +2578,7 @@ function logHTML(L) {
 
   h += `<div class="grid2">
     ${win(tx('📉 PACE_TREND.OSC', 'Pace trend'), `<div class="chartlab"><span class="legend"><span>${sw('--c-dot', 1)}each run</span><span>${sw('--c-avg')}5-run average</span></span></div>${crt('cTrend', '', 'Pace of each run over time')}`, { k: 'trend', bar: 'cool', sub: tx('', `min/${u} · up = faster`) })}
-    ${win(tx('🗓️ MONTHLY.DAT', 'Monthly distance'), crt('cMonths', '', 'Monthly distance'), { k: 'months', bar: 'grape', sub: tx('', u) })}
+    ${win(tx('🗓️ MONTHLY.DAT', 'Monthly distance'), crt('cMonths', '', 'Monthly distance') + (L.months.length > maxMonths() ? `<p class="note">Showing the latest ${maxMonths()} months.</p>` : ''), { k: 'months', bar: 'grape', sub: tx('', u) })}
   </div>`;
 
   // PRs & predictions
@@ -2493,8 +2619,10 @@ function logHTML(L) {
 }
 const formWord = v => v > 25 ? 'very fresh' : v > 5 ? 'fresh' : v > -10 ? 'neutral' : v > -30 ? 'productive training' : 'high fatigue';
 
+// With no date range these charts show the latest year or two; a chosen range shows more of itself.
+const maxWeeks = () => S.range.mode === 'all' ? 52 : 106, maxMonths = () => S.range.mode === 'all' ? 24 : 72;
 function drawLogCharts(L) {
-  const u = uName(), U = uLen(), wk = L.weeks.slice(-52);
+  const u = uName(), U = uLen(), wk = L.weeks.slice(-maxWeeks());
   const M = {
     dist: { v: w => w.dist / U, f: v => v % 1 ? v.toFixed(1) : String(v), t: w => `${(w.dist / U).toFixed(1)} ${u}` },
     time: { v: w => w.time / 3600, f: v => v % 1 ? v.toFixed(1) + 'h' : v + 'h', t: w => fmtDur(w.time) },
@@ -2529,7 +2657,7 @@ function drawLogCharts(L) {
     hover: 'nearest', yInvert: true, yMin: lo, yMax: hi, yTicks: timeTicks, yFmt: fmtPace, xTicks: dateTicks,
     tip: (s, i) => { const r = L.list[i]; return `<b>${fmtDate(r.date)}</b><br>${esc(r.title)}<br>${fmtDist(r.dist)} ${u} in ${fmtDur(r.time)}<br>Pace <b>${fmtPace(r.pace)} /${u}</b> · 5-run avg ${fmtPace(L.roll[i])}`; },
   });
-  const mo = L.months.slice(-24);
+  const mo = L.months.slice(-maxMonths());
   chart($('#cMonths'), {
     type: 'bar', values: mo.map(m => m.dist / U), labels: mo.map(m => MONTHS[m.m] + (m.m === 0 ? ` '${String(m.y).slice(2)}` : '')), color: '--c-month',
     yFmt: v => Math.round(v), tip: (s, i) => `<b>${MONTHS[mo[i].m]} ${mo[i].y}</b><br>${(mo[i].dist / U).toFixed(1)} ${u} · ${mo[i].runs} runs · ${fmtDur(mo[i].time)}`,
@@ -3042,7 +3170,7 @@ function planHTML() {
     <div class="stats" id="planStats" style="margin-top:12px"></div>
     <div class="crt" style="margin-top:12px" hidden><canvas id="cPlanEle" class="short" role="img" aria-label="Planned route elevation"></canvas></div>
     <div class="actions"><input class="field" id="planName" type="text" placeholder="Route name" value="${esc(S.plan.name)}" style="width:200px"><button class="btn go" type="button" data-plan="gpx">Download GPX</button><span id="planMsg" class="note" style="margin:0" role="status"></span></div>
-    <p class="note">Click the map to add points; drag to move around; scroll or use +/− to zoom. ${isOnline() ? 'With “Follow roads & trails”, each leg is routed along walkable paths (FOSSGIS / OpenStreetMap).' : 'Offline there is no background map or path snapping. Your past runs are drawn as a guide. Turn on Online features in Settings for a real map.'}</p>`, { sub: tx('', 'draw a route, get distance & elevation, export to your watch') });
+    <p class="note">Click the map to add points; drag to move around; scroll or use +/− to zoom. ${isOnline() ? 'With “Follow roads & trails”, each leg is routed along walkable paths (FOSSGIS / OpenStreetMap).' : 'Offline there is no background map or path snapping. Your past runs are drawn as a guide. Turn on Online features in Settings for a real map.'}</p>`, { k: 'plan', sub: tx('', 'draw a route, get distance & elevation, export to your watch') });
 }
 function drawPlan(c, cfg, g, w, h) {
   const T = theme(), path = planPath();
@@ -3074,9 +3202,9 @@ function drawPlan(c, cfg, g, w, h) {
 function openPlanner() {
   savePlace();
   if (S.view !== 'plan') S.prevView = S.view;
-  S.view = 'plan'; S.settingsOpen = false;
+  S.view = 'plan'; S.settingsOpen = false; S.full = null;
   render();
-  if (S.L || !modern()) toTop(); else $('#results').scrollIntoView();
+  if (S.all.length || !modern()) toTop(); else $('#results').scrollIntoView();
 }
 
 /* ---------- Strava ---------- */
@@ -3184,13 +3312,14 @@ async function loadStravaList(saved) {
   }
   Object.assign(S, { tracks, csvRows: [], skipped: saved.skipped || 0, failed: 0, prof: {}, source: 'strava', label: `Strava · synced ${new Date(saved.at).toLocaleDateString()}`, view: null, cur: null, curRun: null, sel: null, showAll: false });
   buildRuns();
+  firstRange();
   S.L = analyzeLog();
   document.body.classList.add('has-data');
-  S.view = S.runs.length ? 'log' : null;
+  S.view = S.all.length ? 'log' : null;
   Object.assign(S, { settingsOpen: false, tab: 'runs', scroll: {}, lastKey: null });
   render();
   const det = tracks.filter(r => r.best).length;
-  setMsg(`Loaded ${S.runs.length} runs from Strava${det < tracks.length ? ` · ${det} with full details (open a run, or use “Download run details” in Strava sync)` : ''}`, 'ok');
+  setMsg(`Loaded ${S.all.length} runs from Strava${rangeNote()}${det < tracks.length ? ` · ${det} with full details (open a run, or use “Download run details” in Strava sync)` : ''}`, 'ok');
   renderStravaBox();
   toTop();
 }
@@ -3293,46 +3422,46 @@ async function ingest(fileList) {
   S.failed = 0;
   setMsg(tx('⌛ Crunching…', 'Reading files…'));
   try {
-    const items = [];
-    for (const f of files) await expand(f, f.name, items, 0);
-    const trackItems = items.filter(i => /\.(fit|gpx|tcx)$/i.test(i.name));
-    const csvItems = items.filter(i => /\.csv$/i.test(i.name));
-    if (!trackItems.length && !csvItems.length) throw new Error('No running files found (looking for .fit, .gpx, .tcx, .csv or .zip).');
-    const tracks = [];
-    let skipped = 0, lastErr = null;
-    const prof = {};
-    for (let k = 0; k < trackItems.length; k++) {
-      if (k % 8 === 0 && trackItems.length > 8) { setMsg(`${tx('⌛ Crunching run', 'Analyzing run')} ${k + 1} of ${trackItems.length}…`); await tick(); }
+    const tracks = [], csvItems = [], prof = {};
+    let skipped = 0, lastErr = null, seen = 0, lastPaint = performance.now();
+    // Each file is analyzed as it is unpacked and only runs are kept (as Blobs, which the browser can
+    // move to disk), so a many-year export never has to fit in memory at once.
+    const onItem = async item => {
+      if (/\.csv$/i.test(item.name)) { csvItems.push(item); return; }
+      seen++;
+      if (performance.now() - lastPaint > 200) { setMsg(`${tx('⌛ Crunching file', 'Analyzing file')} ${seen.toLocaleString()} · ${tracks.length.toLocaleString()} runs found…`); await tick(); lastPaint = performance.now(); }
       try {
-        const parsed = parseSource(trackItems[k]);
-        if (!isRun(parsed)) { skipped++; continue; }
+        const parsed = parseSource(item);
+        if (parsed.notActivity) return;           // daily step and sleep files in a Garmin export
+        if (!isRun(parsed)) { skipped++; return; }
         Object.assign(prof, parsed.profile || {});
-        tracks.push(summarize(analyzeTrack(parsed, true), trackItems[k]));
-      } catch (e) {
-        if (trackItems.length === 1) throw e;
-        S.failed++; lastErr = e;
-      }
-    }
+        tracks.push(summarize(analyzeTrack(parsed, true), { name: item.name, data: new Blob([item.data]) }));
+      } catch (e) { S.failed++; lastErr = e; }
+    };
+    for (const f of files) await expand(f, f.name, onItem, 0);
+    if (!seen && !csvItems.length) throw new Error('No running files found (looking for .fit, .gpx, .tcx, .csv or .zip).');
+    if (seen === 1 && lastErr) throw lastErr;
     // Drop duplicates (same run exported twice, e.g. .fit and .gpx)
     tracks.sort((a, b) => a.key - b.key);
     const uniq = tracks.filter((r, i) => !(i && Math.abs(r.key - tracks[i - 1].key) < 60e3 && Math.abs(r.dist - tracks[i - 1].dist) < r.dist * 0.05));
     let csvRows = [];
     for (const c of csvItems) {
       try { csvRows = csvRows.concat(parseCSVLog(new TextDecoder().decode(c.data)).rows); }
-      catch (e) { if (!trackItems.length && csvItems.length === 1) throw e; }
+      catch (e) { if (!seen && csvItems.length === 1) throw e; }
     }
     if (!uniq.length && !csvRows.length) throw lastErr || new Error('No runs found in those files.');
     Object.assign(S, { source: 'files', detail: null, tracks: uniq, csvRows, skipped, prof, label: files.length === 1 ? files[0].name : `${files.length} files`, view: null, cur: null, curRun: null, sel: null, showAll: false });
     buildRuns();
+    firstRange();
     S.L = analyzeLog();
     document.body.classList.add('has-data');
     Object.assign(S, { settingsOpen: false, tab: 'runs', runTab: 'overview', scroll: {}, lastKey: null });
-    if (S.runs.length === 1 && S.runs[0].hasTrack) openRun(0, true);
+    if (S.all.length === 1 && S.all[0].hasTrack) openRun(0, true);
     else { S.view = 'log'; render(); }
-    const total = S.runs.reduce((s, r) => s + r.dist, 0);
-    setMsg(S.runs.length === 1
+    const total = S.all.reduce((s, r) => s + r.dist, 0);
+    setMsg(S.all.length === 1
       ? tx(`✔ Loaded ${S.label}: ${fmtDist(total)} ${uName()}. Scroll down, dude!`, `Loaded ${S.label} · ${fmtDist(total)} ${uName()}`)
-      : tx(`✔ Loaded ${S.runs.length} runs (${fmtDist(total, 0)} ${uName()})! Scroll down, dude!`, `Loaded ${S.runs.length} runs · ${fmtDist(total, 0)} ${uName()}${S.failed ? ` · ${S.failed} file(s) skipped` : ''}`), 'ok');
+      : tx(`✔ Loaded ${S.all.length} runs (${fmtDist(total, 0)} ${uName()})${rangeNote()}! Scroll down, dude!`, `Loaded ${S.all.length} runs · ${fmtDist(total, 0)} ${uName()}${rangeNote()}${S.failed ? ` · ${S.failed} file(s) skipped` : ''}`), 'ok');
     bumpOdo(total);
     toTop(matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
   } catch (e) {
@@ -3341,7 +3470,7 @@ async function ingest(fileList) {
   }
 }
 async function openRun(idx, initial) {
-  const r = S.runs[idx];
+  const r = S.all[idx];
   if (!r || !r.src) return;
   try {
     S.detail = null;
@@ -3353,7 +3482,7 @@ async function openRun(idx, initial) {
       S.detail = { id: r.src.strava, act: det.act };
       S.curParsed = stravaToParsed(det.act || { start_date: r.date.toISOString(), name: r.title }, det.streams);
       setMsg('');
-    } else S.curParsed = parseSource(r.src);
+    } else S.curParsed = parseSource({ name: r.src.name, data: new Uint8Array(await r.src.data.arrayBuffer()) });
     S.curRun = r;
     S.cur = analyzeTrack(S.curParsed);
     // Re-apply a saved terrain elevation correction (works offline from the cache)
@@ -3363,18 +3492,19 @@ async function openRun(idx, initial) {
     const surf = await IDB.get('surf:' + key);
     S.surface = surf ? { key, t: surf } : null;
     if (!initial) savePlace();
-    if (S.view !== 'run') S.runTab = 'overview';
+    if (S.view !== 'run') { S.runTab = 'overview'; S.full = null; }
+    S.fullY = 0;
     S.view = 'run'; S.sel = null; S.hoverX = null; S.splitTab = 'splits'; S.settingsOpen = false; S.lastKey = r.key;
     render();
     if (!initial) toTop();
   } catch (e) { console.error(e); setMsg((e.message || e), 'err'); }
 }
 function recompute() {
-  if (!S.runs.length && !S.tracks.length && !S.csvRows.length) return;
+  if (!S.all.length && !S.tracks.length && !S.csvRows.length) return;
   buildRuns();
   S.L = analyzeLog();
   if (S.view === 'run' && S.curParsed) {
-    S.curRun = S.runs.find(r => r.key === S.curRun?.key) || S.curRun;
+    S.curRun = S.all.find(r => r.key === S.curRun?.key) || S.curRun;
     S.cur = analyzeTrack(S.curParsed);
   }
   render();
@@ -3401,12 +3531,16 @@ function download() {
   saveFile(txt.replace(/\r?\n/g, '\r\n'), `${base}-summary.txt`, 'text/plain;charset=utf-8');
 }
 // The modern look hides the load panel once runs are loaded, so its status message lives outside it.
-function placeMsg() { if (modern()) $('#loader').after($('#msg')); else $('#loader .hint').before($('#msg')); }
+function placeMsg() {
+  if (modern()) { $('#loader').after($('#msg')); $('.topbar').append($('#rangeBar')); }
+  else { $('#loader .hint').before($('#msg')); $('#results').before($('#rangeBar')); }
+}
 function setUI(ui) {
   S.ui = ui; root.dataset.ui = ui;
   try { localStorage.setItem('rom-ui', ui); } catch (e) {}
   document.title = ui === 'retro' ? 'RUN-O-MATIC 3000' : 'Run-o-matic';
   placeMsg();
+  S.full = null;
   TH = null;
   render();
 }
@@ -3475,8 +3609,11 @@ document.addEventListener('click', async ev => {
   else if (act === 'back') goLog();
   else if (act === 'closesettings') { S.settingsOpen = false; render(); restorePlace(); }
   else if (act === 'openfiles') $('#file').click();
+  else if (t.dataset.full) setFull(S.full === t.dataset.full ? null : t.dataset.full);
+  else if (t.dataset.range === 'all') setRange(rangeOf('all'));
+  else if (t.dataset.range) { const ys = runYears().map(y => String(y[0])), y = ys[ys.indexOf(S.range.mode) + (t.dataset.range === 'older' ? 1 : -1)]; if (y) setRange(rangeOf(y)); }
   else if (t.dataset.page) goPage(t.dataset.page);
-  else if (t.dataset.runtab) { S.runTab = t.dataset.runtab; renderNav(); showTab(); redrawIn($('#results')); scrollTo(0, 0); }
+  else if (t.dataset.runtab) { S.full = null; applyFull(); S.runTab = t.dataset.runtab; renderNav(); showTab(); redrawIn($('#results')); scrollTo(0, 0); }
   else if (t.dataset.foldall) $$('#results [data-fold]').forEach(b => toggleFold(b.dataset.fold, t.dataset.foldall === '1'));
   else if (act === 'showall') { S.showAll = !S.showAll; render(); }
   else if (act === 'clearsel') { S.sel = null; redrawGroup('run'); updateSel(); }
@@ -3520,11 +3657,18 @@ $('#msg').addEventListener('click', () => { if (modern()) $('#msg').textContent 
 placeMsg();
 $('#layoutSel').addEventListener('change', e => {
   S.layout = e.target.value; LS.set('rom-layout', S.layout);
-  S.scroll = {};
+  S.scroll = {}; S.full = null;
   render();
   scrollTo(0, 0);
 });
-const foldBar = e => e.target.closest('[data-fold]');
+$('#rangeSel').addEventListener('change', e => {
+  // Choosing dates starts from what is on screen now
+  if (e.target.value === 'custom') setRange({ mode: 'custom', from: S.range.from || dayStart(S.all[0].date.getFullYear(), S.all[0].date.getMonth(), S.all[0].date.getDate()), to: S.range.to || rangeOf('12m').to });
+  else setRange(rangeOf(e.target.value));
+});
+['#rangeFrom', '#rangeTo'].forEach(id => $(id).addEventListener('change', customRange));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.full) setFull(null); });
+const foldBar = e => e.target.closest('button') || e.target.closest('.win.full') ? null : e.target.closest('[data-fold]');
 document.addEventListener('click', e => { const b = foldBar(e); if (b) toggleFold(b.dataset.fold); });
 document.addEventListener('keydown', e => { const b = foldBar(e); if (b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleFold(b.dataset.fold); } });
 addEventListener('resize', () => root.style.setProperty('--bar', $('.topbar').offsetHeight + 'px'));
