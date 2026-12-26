@@ -1769,8 +1769,8 @@ const TILESETS = {
 };
 const tileset = () => TILESETS[S.set.mapStyle] || TILESETS.streets;
 function tileFilter() {
-  if (S.ui === 'retro') return 'grayscale(1) invert(1) sepia(1) hue-rotate(70deg) saturate(2.2) brightness(.7)';
   if ((S.set.mapStyle || 'auto') !== 'auto') return 'none';
+  if (S.ui === 'retro') return 'grayscale(1) invert(1) sepia(1) hue-rotate(70deg) saturate(2.2) brightness(.7)';
   return matchMedia('(prefers-color-scheme: dark)').matches ? 'invert(1) hue-rotate(180deg) brightness(.82) contrast(.9) saturate(.45)' : 'saturate(.45) contrast(.95) brightness(1.03)';
 }
 const tileCache = new Map();
