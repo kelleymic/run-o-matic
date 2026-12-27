@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- Works fully offline. Network access is limited to this allowlist and is only used when
      "Online features" is switched on in Settings (map tiles, weather, elevation, places, routing, Strava). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https://tile.openstreetmap.org https://*.tile.opentopomap.org; connect-src https://tile.openstreetmap.org https://api.open-meteo.com https://archive-api.open-meteo.com https://air-quality-api.open-meteo.com https://api-bdc.io https://api.bigdatacloud.net https://overpass-api.de https://routing.openstreetmap.de https://www.strava.com;">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https://tile.openstreetmap.org https://*.tile.opentopomap.org; connect-src https://tile.openstreetmap.org https://api.open-meteo.com https://archive-api.open-meteo.com https://air-quality-api.open-meteo.com https://api-bdc.io https://api.bigdatacloud.net https://overpass-api.de https://routing.openstreetmap.de https://www.strava.com http://127.0.0.1:8642 https://*.workers.dev;">
 <title>Run-o-matic</title>
 <script>
   // Pick the UI before first paint: modern by default, retro if chosen last time.
@@ -511,11 +511,15 @@ body.has-full{overflow:hidden}
             <label>CSV distances are in <select class="field" id="sCsv" data-set="csvUnit"><option value="auto">same as Units</option><option value="mi">miles</option><option value="km">kilometers</option></select></label>
             <p class="note">Leave anything blank to use automatic values (read from your watch file or estimated from your runs). Threshold pace is the pace you could hold for about an hour, like a hard 10K–15K race; it sets your pace zones. Settings are saved in this browser only.</p>
             <div class="onlinebox">
-              <label class="check"><input type="checkbox" id="sOnline" data-set="online"><span><b>Online features</b> — map backgrounds, weather &amp; air quality, terrain-corrected elevation, place names, surface types, route snapping and Strava sync.</span></label>
+              <label class="check"><input type="checkbox" id="sOnline" data-set="online"><span><b>Online features</b> — map backgrounds, weather &amp; air quality, terrain-corrected elevation, place names, surface types, route snapping, and Garmin and Strava import.</span></label>
               <label>Map style <select class="field" id="sMap" data-set="mapStyle"><option value="auto">Auto (OpenStreetMap, matches the look)</option><option value="streets">Streets (OpenStreetMap, full color)</option><option value="topo">Topographic (OpenTopoMap)</option></select></label>
               <p class="note">Off by default. When on, the GPS position and time of the run you're looking at are sent to free public services: Open-Meteo (weather, air quality, elevation), BigDataCloud (place names), OpenStreetMap Overpass (surfaces), FOSSGIS routing (route planner) and map tile servers. Your files stay on this computer, and everything else keeps working with this off or with no internet.</p>
             </div>
           </div>
+        </details>
+        <details class="settings" id="garminBox">
+          <summary>Garmin import</summary>
+          <div class="setgrid" id="garminBody"></div>
         </details>
         <details class="settings" id="stravaBox">
           <summary>Strava sync</summary>
@@ -580,7 +584,8 @@ const S = {
   skipped: 0, failed: 0, label: '', prof: {}, obsMaxHR: null, estThr: null,
   sel: null, hoverX: null, weekMetric: 'dist', splitTab: 'splits', sortKey: 'date', sortDir: -1, showAll: false, odo: 0,
   layout: LS.get('rom-layout', 'tabs'), folds: LS.get('rom-folds', {}), tab: 'runs', runTab: 'overview', settingsOpen: false, scroll: {}, lastKey: null,
-  removed: [], savedAt: null,
+  removed: [], savedAt: null, vo2days: {}, vo2cal: 1,
+  garmin: LS.get('rom-garmin', {}),
   all: [], range: { mode: 'all', from: null, to: null }, full: null, fullY: 0,   // all = every loaded run; runs = those inside the date range
 };
 const tx = (retro, modern) => S.ui === 'retro' ? retro : modern;
@@ -765,18 +770,18 @@ async function unzip(blob) {
   }
   return out;
 }
-const WANT = /\.(fit|gpx|tcx|csv)(\.gz)?$|\.zip$/i;
+const VO2_FILES = /(MetricsMaxMetData|summarizedActivities)[^\/]*\.json$/i, WANT = /\.(fit|gpx|tcx|csv)(\.gz)?$|\.zip$/i;
 async function expand(blob, name, onItem, depth) {
   const lower = name.toLowerCase();
   if (lower.endsWith('.zip')) {
     if (depth > 3) return;
     for (const e of await unzip(blob)) {
-      if (e.name.endsWith('/') || !WANT.test(e.name) || /__MACOSX|\/\._/.test(e.name)) continue;
+      if (e.name.endsWith('/') || !(WANT.test(e.name) || VO2_FILES.test(e.name)) || /__MACOSX|\/\._/.test(e.name)) continue;
       try { await expand(new Blob([await e.read()]), e.name, onItem, depth + 1); } catch (err) { S.failed++; }
     }
   } else if (lower.endsWith('.gz')) {
     await expand(new Blob([await inflate(new Uint8Array(await blob.arrayBuffer()), 'gzip')]), name.slice(0, -3), onItem, depth);
-  } else if (/\.(fit|gpx|tcx|csv)$/.test(lower)) {
+  } else if (/\.(fit|gpx|tcx|csv)$/.test(lower) || VO2_FILES.test(name)) {
     await onItem({ name: name.split('/').pop(), data: new Uint8Array(await blob.arrayBuffer()) });
   }
 }
@@ -868,7 +873,7 @@ function parseFIT(input) {
   const end = Math.min(hs + dv.getUint32(4, true), u8.length);
   const FIT_EPOCH = 631065600, SEMI = 180 / 2147483648;
   const defs = {}, points = [], laps = [], profile = {};
-  let pos = hs, lastTs = 0, sport = null, calories = null, fileType = null, manufacturer = null;
+  let vo2 = null, pos = hs, lastTs = 0, sport = null, calories = null, fileType = null, manufacturer = null;
 
   function val(p, f, le) {
     const t = f.type & 0x1f, s = f.size;
@@ -909,6 +914,9 @@ function parseFIT(input) {
         break;
       case 18: if (r[5] != null) sport = r[5]; if (r[11] != null) calories = (calories || 0) + r[11]; break;
       case 12: if (sport == null && r[0] != null) sport = r[0]; break;
+      // VO2 max as the watch worked it out: 229 is Garmin's documented message, 140 (field 7, in METs) an undocumented one
+      case 229: if (r[2] != null && r[5] !== 2) vo2 = okVO2(r[2] / 10) ?? vo2; break;
+      case 140: if (vo2 == null) vo2 = okVO2(r[7] * 3.5 / 65536); break;
       case 0: fileType = r[0]; manufacturer = r[1]; break;
       case 3:
         if (r[4] != null) profile.weight = r[4] / 10;
@@ -941,7 +949,7 @@ function parseFIT(input) {
   }
   const SPORTS = { 0: 'Generic', 1: 'Running', 2: 'Cycling', 5: 'Swimming', 10: 'Training', 11: 'Walking', 17: 'Hiking' };
   return {
-    kind: 'track', format: 'FIT', points, laps, calories, profile, name: '',
+    kind: 'track', format: 'FIT', vo2, points, laps, calories, profile, name: '',
     sport: sport == null ? '' : (SPORTS[sport] || 'Other'), notActivity: fileType != null && fileType !== 4,
     device: manufacturer === 1 ? 'Garmin' : manufacturer === 255 ? '' : '',
   };
@@ -1047,6 +1055,72 @@ function eff() {
     thrSrc: S.set.thrPace ? 'your setting' : 'estimated from your best efforts',
   };
 }
+/* VO2 max, best source first: the watch's own value in the run file, Garmin's value for that day (account
+   export or Garmin import), then an estimate from this run. The estimate uses the ACSM running equation
+   (oxygen cost of the grade adjusted speed) and the share of heart-rate reserve it took to hold it. */
+const okVO2 = v => v > 15 && v < 95 ? v : null;
+const VO2_SRC = { watch: 'from your watch', garmin: 'from Garmin', est: 'estimated' };
+function estVO2(r, E) {
+  // One run's highest heart rate is not your maximum, so without a known maximum this needs a few runs
+  if (!r.aer || r.aer.v < 2 || !(S.set.maxHR || S.prof.maxHR || S.hrRuns >= 10)) return null;
+  const share = (r.aer.hr - E.restHR) / (E.maxHR - E.restHR);
+  return share > 0.5 && share < 0.97 ? okVO2((3.5 + 0.2 * r.aer.v * 60 / share) * S.vo2cal) : null;
+}
+// Where Garmin's own values exist, bring the estimates to the same level
+function calibrateVO2(E) {
+  S.vo2cal = 1;
+  const g = Object.entries(S.vo2days).map(([k, v]) => { const [y, m, d] = k.split('-'); return [new Date(y, m - 1, d, 12).getTime(), v]; });
+  for (const r of S.all) if (r.vo2) g.push([r.date.getTime(), r.vo2]);
+  if (g.length < 5) return;
+  g.sort((a, b) => a[0] - b[0]);
+  const at = g.map(x => x[0]), ratios = [];
+  for (const r of S.all) {
+    const v = estVO2(r, E), n = v && g[nearestIdx(at, r.date.getTime())];
+    if (v && Math.abs(n[0] - r.date) < 15 * 864e5) ratios.push(n[1] / v);
+  }
+  if (ratios.length >= 5) S.vo2cal = clamp(percentile(ratios, 0.5), 0.6, 1.5);
+}
+function vo2Of(r, E) {
+  const day = S.vo2days[dayKey(r.date)];
+  if (r.vo2) return { v: r.vo2, src: 'watch' };
+  if (day) return { v: day, src: 'garmin' };
+  const v = estVO2(r, E);
+  return v ? { v, src: 'est' } : null;
+}
+function vo2Trend(list, E) {
+  const got = new Map(), est = [], { from, to } = S.range;
+  for (const [k, v] of Object.entries(S.vo2days)) { const [y, m, d] = k.split('-'), at = new Date(y, m - 1, d, 12); if ((!from || at >= from) && (!to || at <= to)) got.set(k, [at.getTime(), v]); }
+  for (const r of list) {
+    if (r.vo2) got.set(dayKey(r.date), [r.date.getTime(), r.vo2]);
+    const v = estVO2(r, E);
+    if (v) est.push([r.date.getTime(), v]);
+  }
+  const garmin = [...got.values()].sort((a, b) => a[0] - b[0]);
+  // One run says little, so the estimate shown is the middle value of the latest ten
+  const mid = est.map(([x], i) => [x, percentile(est.slice(Math.max(0, i - 9), i + 1).map(e => e[1]), 0.5)]);
+  if (!garmin.length && est.length < 3) return null;
+  const g = garmin[garmin.length - 1], e = est.length >= 3 ? mid[mid.length - 1] : null;
+  const now = g && (!e || e[0] - g[0] < 60 * 864e5) ? { v: g[1], at: g[0], src: 'from Garmin' } : { v: e[1], at: e[0], src: 'estimated' };
+  return { garmin, est: e ? mid : [], now };
+}
+// Garmin's account export keeps VO2 max in its own files, by day or by activity
+function readVO2(json) {
+  const days = {}, acts = {};
+  const walk = o => {
+    if (Array.isArray(o)) { o.forEach(walk); return; }
+    if (!o || typeof o !== 'object') return;
+    const kind = String(o.sport || o.activityType?.typeKey || o.activityType || ''), v = okVO2(+(o.vo2MaxPreciseValue ?? o.vo2MaxValue ?? o.vO2MaxValue));
+    if (v && (!kind || /run|generic/i.test(kind))) {
+      const at = o.calendarDate ? null : new Date(typeof o.beginTimestamp === 'number' ? o.beginTimestamp : o.startTimeGmt);
+      if (o.calendarDate) days[String(o.calendarDate).slice(0, 10)] = v;
+      else if (at.getTime() > 0) acts[dayKey(at)] = v;
+    }
+    for (const k in o) if (k !== 'cycling' && o[k] && typeof o[k] === 'object') walk(o[k]);
+  };
+  walk(json);
+  return { ...acts, ...days };
+}
+
 const hrZoneOf = (hr, max) => { const f = hr / max; return f < 0.6 ? 0 : f < 0.7 ? 1 : f < 0.8 ? 2 : f < 0.9 ? 3 : 4; };
 const HRZ = [{ n: 'Z1 Recovery', c: '#9ca3af' }, { n: 'Z2 Endurance', c: '#3b82f6' }, { n: 'Z3 Tempo', c: '#22a34a' }, { n: 'Z4 Threshold', c: '#f08c1a' }, { n: 'Z5 Anaerobic', c: '#e5243b' }];
 const PZ = [{ n: 'Z1 Recovery', hi: 0.775 }, { n: 'Z2 Endurance', hi: 0.877 }, { n: 'Z3 Tempo', hi: 0.943 }, { n: 'Z4 Threshold', hi: 1.0101 }, { n: 'Z5 VO₂ max', hi: 1.099 }, { n: 'Z6 Anaerobic', hi: Infinity }];
@@ -1091,13 +1165,47 @@ function isRun(parsed) {
   return false;
 }
 
+// A watch now and then records a few impossible points, such as a position on another continent.
+// Keep the largest stretch that hangs together, then whatever can be reached from it at a possible speed.
+const farthest = (ms, run) => { const s = Math.abs(ms) / 1000; return s > 60 ? 60 * s : 60 + (run ? 12 : 40) * s; };   // metres; after a pause you may have driven
+function dropImpossible(parsed, pts, run) {
+  const geo = pts.filter(p => p.lat != null || p.lon != null), ok = p => hasPos(p) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180;
+  const good = geo.filter(ok), fits = (a, b) => hav(a, b) <= farthest(b.time - a.time, run);
+  let from = 0, to = 0;
+  for (let i = 1, s = 0; i <= good.length; i++) if (i === good.length || !fits(good[i - 1], good[i])) { if (i - s > to - from) { from = s; to = i; } s = i; }
+  const keep = new Set(good.slice(from, to));
+  if (keep.size === geo.length) return;
+  for (let i = from - 1, at = good[from]; i >= 0; i--) if (fits(good[i], at)) keep.add(at = good[i]);
+  for (let i = to, at = good[to - 1]; i < good.length; i++) if (fits(at, good[i])) keep.add(at = good[i]);
+  for (const p of geo) if (!keep.has(p)) { p.lat = p.lon = p.ele = null; parsed.dropped = (parsed.dropped || 0) + 1; }
+}
 function analyzeTrack(parsed, lite) {
-  const pts = parsed.points.filter(p => p.time != null && isFinite(p.time)).sort((a, b) => a.time - b.time);
+  let pts = parsed.points.filter(p => p.time != null && isFinite(p.time)).sort((a, b) => a.time - b.time);
+  if (pts.length) {                      // a clock that was not set yet can put points years away
+    const mid = pts[pts.length >> 1].time, near = pts.filter(p => Math.abs(p.time - mid) < 7 * 864e5);
+    if (near.length < pts.length) { parsed.dropped = (parsed.dropped || 0) + pts.length - near.length; parsed.points = pts = near; }
+  }
   if (pts.length < 10) throw new Error('No timestamped track points found — this file has no time data to analyze.');
-  const n = pts.length;
+  const n = pts.length, run = isRun(parsed);
+  dropImpossible(parsed, pts, run);
   if (pts.filter(p => p.dist != null).length > n * 0.8) {
-    let last = 0;
-    for (const p of pts) { if (p.dist == null || p.dist < last) p.dist = last; last = p.dist; }
+    // Add up the watch's own distance step by step; where a step is impossible, use the map distance
+    let d = 0, raw = null, rawT = 0, prev = null;
+    for (const p of pts) {
+      const v = p.dist, pos = hasPos(p);
+      if (v != null) {
+        const step = raw == null ? (v < 1e5 ? v : 0) : v - raw, max = raw == null ? Infinity : farthest(p.time - rawT, run);
+        if (step > max || step < -60) {
+          const byMap = prev && pos ? hav(prev, p) : 0;
+          d += byMap <= max ? byMap : 0;
+          parsed.fixedDist = true;
+          raw = v;
+        } else if (step > 0 || raw == null) { d += step; raw = v; }
+        rawT = p.time;
+      }
+      if (pos) prev = p;
+      p.dist = d;
+    }
   } else {
     let d = 0, prev = null;
     for (const p of pts) { if (hasPos(p)) { if (prev) d += hav(prev, p); prev = p; } p.dist = d; }
@@ -1148,6 +1256,7 @@ function analyzeTrack(parsed, lite) {
   const movCum = new Float64Array(n), eqCum = new Float64Array(n);
   const hist = new Float64Array(256), spHist = new Float64Array(240);
   let hrMax = 0;
+  const aer = { t: 0, hr: 0, v: 0 };       // steady part (8 to 65 min): what the heart rate cost, for the VO2 max estimate
   for (let i = 1; i < n; i++) {
     const a = pts[i - 1], b = pts[i], dt = b.t - a.t, dd = b.dist - a.dist;
     movCum[i] = movCum[i - 1]; eqCum[i] = eqCum[i - 1];
@@ -1158,6 +1267,7 @@ function analyzeTrack(parsed, lite) {
       if (speed[i] != null) spHist[Math.min(239, Math.floor(speed[i] / 0.05))] += dt;
     }
     if (b.hr > 0 && b.hr < 256) { hrSum += b.hr * dt; hrT += dt; hist[Math.round(b.hr)] += dt; hrMax = Math.max(hrMax, b.hr); }
+    if (mv && b.hr > 80 && b.hr < 230 && b.t > 480 && b.t < 3900) { aer.t += dt; aer.hr += b.hr * dt; aer.v += dd * fac[i]; }
     if (mv && b.cad > 0) { cadSum += b.cad * dt; cadT += dt; }
     if (mv && b.pow > 0) { powSum += b.pow * dt; powT += dt; powMax = Math.max(powMax, b.pow); }
     if (b.temp != null) { tSum += b.temp * dt; tT += dt; }
@@ -1205,7 +1315,8 @@ function analyzeTrack(parsed, lite) {
     gapSpeed: moving ? eqCum[n - 1] / moving : null,
     avgCad, avgPow: powT > moving * 0.3 ? powSum / powT : null, maxPow: powMax || null, avgTemp: tT ? tSum / tT : null, dyn: dynAvg,
     calories, calSrc: parsed.calories ? 'from watch' : weight ? 'estimated' : null,
-    best, trk, npts: n,
+    best, trk, npts: n, vo2: parsed.vo2 ?? null, aer: aer.t >= 480 ? { hr: aer.hr / aer.t, v: aer.v / aer.t } : null,
+    dropped: parsed.dropped || 0, fixedDist: !!parsed.fixedDist,
   };
   if (lite) return A;
 
@@ -1235,7 +1346,7 @@ function analyzeTrack(parsed, lite) {
       const endMs = l.start + (l.elapsed || l.timer || 0) * 1000;
       let i0 = pts.findIndex(p => p.time >= l.start); if (i0 < 0) continue;
       let i1 = i0; while (i1 + 1 < n && pts[i1 + 1].time <= endMs) i1++;
-      const dist = l.dist ?? (pts[i1].dist - pts[i0].dist), time = l.timer || (movCum[i1] - movCum[i0]);
+      const own = pts[i1].dist - pts[i0].dist, dist = l.dist == null || ((parsed.dropped || parsed.fixedDist) && l.dist > own * 1.5 + 500) ? own : l.dist, time = l.timer || (movCum[i1] - movCum[i0]);
       const eq = eqCum[i1] - eqCum[i0], mv = movCum[i1] - movCum[i0];
       laps.push({ n: laps.length + 1, dist, time, pace: dist > 0 ? time / (dist / U) : null, gap: eq > 0 && mv > 0 ? mv / (eq / U) : null, hr: l.hr || rangeHR(i0, i1), maxhr: l.maxhr, elev: sm ? sm[i1] - sm[i0] : null });
     }
@@ -1271,7 +1382,7 @@ function summarize(A, item) {
   return {
     key: A.start.getTime(), date: A.start, title: A.title, named: !!A.name, type: A.sport || 'Run', fileName: item.name, src: item,
     dist: A.total, time: A.moving, elapsed: A.elapsed, hr: A.avgHR, maxhr: A.maxHRObs, asc: A.hasEle ? A.gain : null, cad: A.avgCad,
-    cal: A.calories, hist: A.hist, hrT: A.hrT, spHist: A.spHist, gapSpeed: A.gapSpeed, best: A.best, trk: A.trk, hasTrack: true, gear: '',
+    cal: A.calories, hist: A.hist, hrT: A.hrT, spHist: A.spHist, gapSpeed: A.gapSpeed, best: A.best, trk: A.trk, vo2: A.vo2, aer: A.aer, hasTrack: true, gear: '',
   };
 }
 
@@ -1352,6 +1463,7 @@ function buildRuns() {
   S.skippedAll = skipped;
   S.obsMaxHR = null;
   const mx = runs.map(r => r.maxhr).filter(v => v > 100 && v < 230);
+  S.hrRuns = mx.length;
   if (mx.length) S.obsMaxHR = maxOf(mx);
   applyRange();
 }
@@ -1384,6 +1496,7 @@ function analyzeLog() {
   const list = S.runs, E = eff(), U = uLen();
   if (!list.length) return null;
   for (const r of S.all) { r.load = runLoad(r, E); r.pace = r.time / (r.dist / U); }
+  calibrateVO2(E);
   const totalD = list.reduce((s, r) => s + r.dist, 0), totalT = list.reduce((s, r) => s + r.time, 0);
   let hrS = 0, hrT = 0, asc = 0, ascN = 0;
   for (const r of list) {
@@ -1505,6 +1618,7 @@ function analyzeLog() {
   return {
     list, skipped: S.skippedAll, totalD, totalT, avgPace: totalT / (totalD / U), avgHR: hrT ? hrS / hrT : null, asc: ascN ? asc : null,
     longest, fastest, weeks, bestWeek, streak, dow, roll, trend, cal, fit, progress, months, years, prs, predictions, gear, goals, segs,
+    vo2: vo2Trend(list, E),
     from: first, to: lastD, calEnd, past: !!rTo && rTo < now, heat: list.filter(r => r.trk), hasTracks: list.some(r => r.hasTrack), loadTotal: list.reduce((s, r) => s + r.load, 0),
   };
 }
@@ -1562,7 +1676,10 @@ function timeTicks(min, max) {
 function dateTicks(min, max) {
   const out = [], days = (max - min) / 864e5;
   const d = new Date(min); d.setHours(0, 0, 0, 0);
-  if (days > 75) {
+  if (days > 1500) {                       // many years: label the start of each year, skipping some if there are lots
+    const every = Math.ceil(days / 365 / 8);
+    for (let y = d.getFullYear() + 1; new Date(y, 0, 1).getTime() <= max; y += every) out.push([new Date(y, 0, 1).getTime(), String(y)]);
+  } else if (days > 75) {
     d.setDate(1); if (d.getTime() < min) d.setMonth(d.getMonth() + 1);
     const every = days > 800 ? 6 : days > 400 ? 3 : days > 220 ? 2 : 1;
     for (; d.getTime() <= max; d.setMonth(d.getMonth() + every))
@@ -1789,7 +1906,7 @@ function hitXY(c, mx, my) {
   if (cfg.hover === 'nearest') {
     let best = null, bd = 28 * 28;
     cfg.series.forEach((s, si) => {
-      if (s.kind !== 'dot') return;
+      if (s.kind !== 'dot' && !cfg.hoverLines) return;
       s.x.forEach((xv, i) => {
         if (s.y[i] == null) return;
         const dx = m.X(xv) - mx, dy = m.Y(s.y[i]) - my, d = dx * dx + dy * dy;
@@ -2127,7 +2244,7 @@ const RUN_TABS = [['overview', 'Overview'], ['charts', 'Charts'], ['splits', 'Sp
 // Each row holds one or two sections; the last item lists the tabs it shows on.
 const LOG_ROWS = [
   [['runs', 'runs']], [['totals', 'trends']], [['cal', 'runs']], [['weekly', 'trends']], [['fit', 'trends'], ['prog', 'trends']],
-  [['trend', 'trends'], ['months', 'trends']], [['heat', 'trends'], ['dow', 'trends']], [['years', 'trends']],
+  [['trend', 'trends'], ['months', 'trends']], [['heat', 'trends'], ['dow', 'trends']], [['vo2', 'trends'], ['years', 'trends']],
   [['prs', 'records'], ['pred', 'records']], [['mysegs', 'records']], [['gear', 'records']], [['text', 'trends']],
 ];
 const RUN_ROWS = [
@@ -2347,6 +2464,7 @@ function runHTML(A) {
   const fastest = A.splits.filter(s => !s.partial).reduce((a, b) => (!a || b.pace < a.pace) ? b : a, null);
   const rpe = S.rpe[rpeKey({ date: A.start })] || 0;
   const dyn = A.dyn;
+  const vo2 = vo2Of({ ...A, date: A.start }, E);
   const metaBits = [`${fmtDate(A.start)} at ${fmtTime(A.start)}`, A.device, A.format === 'Strava' ? 'from Strava' : `${A.format} file`, run?.gear].filter(Boolean);
   const place = S.cond[runKey(A)]?.place;
   const stravaLink = run?.stravaId ? ` · <a class="ext" href="https://www.strava.com/activities/${run.stravaId}" target="_blank" rel="noopener">View on Strava ↗</a>` : '';
@@ -2363,6 +2481,7 @@ function runHTML(A) {
       ${A.hasEle ? stat('Elevation gain', fmtElev(A.gain), eName(), `max ${fmtElev(A.eMax)} ${eName()}`) : ''}
       ${load ? stat('Relative effort', Math.round(load), '', `${effortWord(load)}${A.hist ? ' · heart rate' : rpe ? ' · perceived' : ' · from pace'}`) : ''}
       ${A.avgHR ? stat('Heart rate', Math.round(A.avgHR), 'bpm', `max ${Math.round(A.maxHRObs)} bpm`) : ''}
+      ${vo2 ? stat('VO2 max', Math.round(vo2.v), '', VO2_SRC[vo2.src]) : ''}
       ${A.calories ? stat('Calories', Math.round(A.calories).toLocaleString(), '', A.calSrc) : ''}
       ${A.avgCad ? stat('Cadence', Math.round(A.avgCad), 'spm', 'steps per minute') : ''}
       ${A.avgPow ? stat('Power', Math.round(A.avgPow), 'W', `max ${Math.round(A.maxPow)} W`) : ''}
@@ -2373,6 +2492,7 @@ function runHTML(A) {
       ${dyn.vr ? stat('Vertical ratio', dyn.vr.toFixed(1), '%') : ''}
       ${fastest ? stat('Fastest split', fmtPace(fastest.pace), '/' + u, `${uw} ${fastest.n}`) : ''}
     </div>
+    ${A.dropped || A.fixedDist ? `<p class="note">The watch recorded ${A.dropped ? `${A.dropped.toLocaleString()} impossible point${A.dropped === 1 ? '' : 's'}` : 'an impossible jump in distance'} in this run. ${A.dropped > 1 ? 'They are' : 'It is'} left out here; your file isn't changed.</p>` : ''}
     <div class="rpe"><label for="rpe">Perceived exertion</label>
       <input type="range" id="rpe" min="0" max="10" step="1" value="${rpe}" aria-describedby="rpeHelp">
       <output id="rpeOut" for="rpe">${rpeText(rpe)}</output>
@@ -2577,6 +2697,7 @@ function logHTML(L) {
       ${stat('Biggest week', fmtDist(L.bestWeek.dist, 1), u, `week of ${fmtShortY(L.bestWeek.start)}`)}
       ${stat('Week streak', L.streak, 'wks', 'in a row with a run')}
       ${L.avgHR ? stat('Avg heart rate', Math.round(L.avgHR), 'bpm') : ''}
+      ${L.vo2 ? stat('VO2 max', Math.round(L.vo2.now.v), '', `${L.vo2.now.src} · ${fmtShortY(new Date(L.vo2.now.at))}`) : ''}
       ${L.asc != null ? stat('Total climb', fmtElev(L.asc), eName()) : ''}
       ${stat('Fitness', Math.round(lastFit.ctl), '', `form ${lastFit.tsb >= 0 ? '+' : ''}${Math.round(lastFit.tsb)} · ${formWord(lastFit.tsb)}`)}
     </div>
@@ -2632,6 +2753,9 @@ function logHTML(L) {
       ${efforts.length ? `<div class="sunk" style="max-height:200px"><table><thead><tr><th>#</th><th>Time</th><th>Pace /${u}</th><th>Date</th></tr></thead><tbody>${efforts.slice(0, 10).map((e, i) => `<tr data-open="${e.run.idx}"><td>${i + 1}${medal(i + 1)}</td><td>${fmtDur(e.time)}</td><td>${fmtPace(e.time / (seg.len / U))}</td><td>${fmtShortY(e.run.date)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="empty">No efforts in the loaded runs.</p>'}`).join(''), { k: 'mysegs', sub: tx('', 'your personal leaderboards') });
   }
 
+  if (L.vo2) h += win(tx('🫁 VO2MAX.OSC', 'VO2 max'), `<div class="chartlab"><span class="legend">${L.vo2.garmin.length ? `<span>${sw('--c-dot', 1)}from Garmin</span>` : ''}${L.vo2.est.length ? `<span>${sw('--c-avg')}estimated</span>` : ''}</span></div>${crt('cVO2', '', 'VO2 max over time')}
+    <p class="note">${L.vo2.garmin.length ? 'Garmin values come from your run files, your Garmin account export or the Garmin import. ' : 'None of these runs came with a VO2 max from Garmin. Your full Garmin account export (.zip) may have it. '}${L.vo2.est.length ? `The estimate compares pace, hills and heart rate in each run and shows the middle value of the last ten. ${S.vo2cal !== 1 ? 'It is adjusted to the level of your Garmin values. ' : ''}It assumes a max heart rate of ${Math.round(E.maxHR)} (${E.maxSrc}) and a resting rate of ${Math.round(E.restHR)}; set yours in Settings to make it closer.` : ''}</p>`, { k: 'vo2', bar: 'cool', sub: tx('', 'ml/kg/min · up = fitter') });
+
   // Years + all runs
   h += win(tx('📆 YEARS.TXT', 'Year by year'), `<div class="sunk"><table><thead><tr><th>Year</th><th>Runs</th><th>Distance</th><th>Time</th><th>Elevation</th><th>Longest</th></tr></thead><tbody>
     ${L.years.map(y => `<tr><td>${y.y}</td><td>${y.runs}</td><td>${fmtDist(y.dist, 0)} ${u}</td><td>${fmtDur(y.time)}</td><td>${fmtElev(y.elev)} ${eName()}</td><td>${fmtDist(y.longest)} ${u}</td></tr>`).join('')}</tbody></table></div>`, { k: 'years' });
@@ -2686,6 +2810,14 @@ function drawLogCharts(L) {
     hover: 'nearest', yInvert: true, yMin: lo, yMax: hi, yTicks: timeTicks, yFmt: fmtPace, xTicks: dateTicks,
     tip: (s, i) => { const r = L.list[i]; return `<b>${fmtDate(r.date)}</b><br>${esc(r.title)}<br>${fmtDist(r.dist)} ${u} in ${fmtDur(r.time)}<br>Pace <b>${fmtPace(r.pace)} /${u}</b> · 5-run avg ${fmtPace(L.roll[i])}`; },
   });
+  if (L.vo2) {
+    const { garmin: gv, est } = L.vo2;
+    chart($('#cVO2'), {
+      series: [{ x: est.map(p => p[0]), y: est.map(p => p[1]), color: '--c-avg', width: 2 }, { x: gv.map(p => p[0]), y: gv.map(p => p[1]), color: '--c-dot', kind: 'dot' }],
+      hover: 'nearest', hoverLines: true, yFmt: v => +v.toFixed(1), xTicks: dateTicks,
+      tip: (s, i) => { const p = s === 1 ? gv[i] : est[i]; return `<b>${fmtDate(new Date(p[0]))}</b><br>VO2 max ${s === 1 ? `<b>${+p[1].toFixed(1)}</b> from Garmin` : `about <b>${Math.round(p[1])}</b>, estimated`}`; },
+    });
+  }
   const mo = L.months.slice(-maxMonths());
   chart($('#cMonths'), {
     type: 'bar', values: mo.map(m => m.dist / U), labels: mo.map(m => MONTHS[m.m] + (m.m === 0 ? ` '${String(m.y).slice(2)}` : '')), color: '--c-month',
@@ -2729,6 +2861,8 @@ function runSummary(A) {
   if (A.hasEle && A.gapSpeed) L.push(kv('Grade adjusted pace', `${paceOfSpeed(A.gapSpeed)} /${u}`));
   if (A.hasEle) L.push(kv('Elevation gain / loss', `+${fmtElev(A.gain)} / -${fmtElev(A.loss)} ${eName()}`));
   if (A.avgHR) L.push(kv('Heart rate avg / max', `${Math.round(A.avgHR)} / ${Math.round(A.maxHRObs)} bpm`));
+  const vo2 = vo2Of({ ...A, date: A.start }, E);
+  if (vo2) L.push(kv('VO2 max', `${Math.round(vo2.v)} (${VO2_SRC[vo2.src]})`));
   const load = A.hist ? trimpHist(A.hist, E) : runLoad({ time: A.moving, dist: A.total, date: A.start }, E);
   if (load) L.push(kv('Relative effort', `${Math.round(load)} (${effortWord(load)})`));
   if (A.calories) L.push(kv('Calories', `${Math.round(A.calories)} (${A.calSrc})`));
@@ -2812,6 +2946,7 @@ function logSummary(L) {
   out.push(kv('Average run', `${fmtDist(L.totalD / L.list.length)} ${u}`));
   out.push(kv('Runs per week', (L.list.length / Math.max(1, L.weeks.length)).toFixed(1)));
   if (L.avgHR) out.push(kv('Average heart rate', `${Math.round(L.avgHR)} bpm`));
+  if (L.vo2) out.push(kv('VO2 max', `${Math.round(L.vo2.now.v)} (${L.vo2.now.src})`));
   if (L.asc != null) out.push(kv('Total climb', `${fmtElev(L.asc)} ${eName()}`));
   const f = L.fit.ctl.length - 1;
   out.push(kv('Fitness / fatigue / form', `${Math.round(L.fit.ctl[f])} / ${Math.round(L.fit.atl[f])} / ${Math.round(L.fit.tsb[f])} (${formWord(L.fit.tsb[f])})`));
@@ -3427,6 +3562,117 @@ async function stravaAction(act) {
     }
   } catch (e) { console.error(e); setMsg('Strava: ' + e.message, 'err'); }
 }
+
+/* ============================ GARMIN IMPORT ============================
+   Garmin lets you read your own data with a personal key, but not from a web page. A small program in
+   between holds the key and passes on four read-only requests: either the helper on this computer or
+   a relay you run online. Both answer the same requests, so the app only needs an address and a code. */
+
+const GARMIN_HOME = 'http://127.0.0.1:8642';
+const isRelay = () => (S.garmin.url || GARMIN_HOME) !== GARMIN_HOME;
+const saveGarmin = () => LS.set('rom-garmin', S.garmin);
+async function garmin(path, type = 'json') {
+  if (!isOnline()) throw new Error('turn on Online features in Settings first.');
+  const ac = new AbortController(), tm = setTimeout(() => ac.abort(), 60000), who = isRelay() ? 'your relay' : 'the helper';
+  let r;
+  try {
+    try { r = await fetch(S.garmin.url + path, { headers: { 'X-ROM-Code': S.garmin.code || '' }, signal: ac.signal, cache: 'no-store' }); }
+    catch (e) {
+      throw Object.assign(new Error(e.name === 'AbortError' ? `${who} took too long to answer.` : isRelay() ? 'couldn’t reach your relay. Check its address and your connection.' : 'couldn’t reach the helper. Start it on this computer, and if the browser asks to connect to apps on this device, allow it.'), { away: true });
+    }
+    if (!r.ok) { let m = ''; try { m = (await r.json()).message; } catch (e) {} throw Object.assign(new Error(m || `${who} answered ${r.status}.`), { status: r.status }); }
+    return type === 'blob' ? await r.blob() : await r.json();
+  } finally { clearTimeout(tm); }
+}
+const isoDay = d => dayKey(d);
+const garminStart = a => Date.parse(String(a.startTimeGMT || a.startTimeGmt || '').replace(' ', 'T').replace(/(\.\d+)?Z?$/, 'Z'));
+async function garminSync({ quiet = false } = {}) {
+  if (S.busy) return;
+  S.busy = true;
+  try {
+    const say = m => { if (!quiet) setMsg(m); };
+    say('Asking Garmin for new runs…');
+    const newest = S.all.length ? S.all[S.all.length - 1].date.getTime() : 0, now = Date.now();
+    // A week of overlap catches late uploads. With nothing loaded, start with the last 90 days.
+    const from = new Date(newest ? Math.min(newest, now) - 7 * 864e5 : now - 90 * 864e5), to = new Date(now + 864e5);
+    const acts = [];
+    for (let start = 0; start < 2000; start += 50) {
+      const page = await garmin(`/rom/activities?start=${start}&limit=50&startDate=${isoDay(from)}&endDate=${isoDay(to)}`);
+      if (!Array.isArray(page)) break;
+      acts.push(...page);
+      if (page.length < 50) break;
+    }
+    const removed = new Set(S.removed);
+    const have = (at, dist) => S.tracks.some(t => richness(t) === 2 && Math.abs(t.key - at) < 60e3 && (!dist || Math.abs(t.dist - dist) < Math.max(dist, t.dist) * 0.05 + 50))
+      || S.removed.some(k => typeof k === 'string' && Math.abs(+k.slice(1) - at) < 60e3);
+    const todo = acts.filter(a => { const at = garminStart(a); return /^\d+$/.test(a.activityId) && at > 0 && !removed.has(`g${a.activityId}`) && !have(at, a.distance); });
+    const tracks = [];
+    let prof = {}, skipped = 0, failed = 0, left = 0;
+    for (const [i, a] of todo.entries()) {
+      say(`Getting runs from Garmin… ${i + 1} of ${todo.length}`);
+      try {
+        const zip = await garmin(`/rom/fit/${a.activityId}`, 'blob');
+        await expand(zip, `${a.activityId}.zip`, async item => {
+          const parsed = parseSource(item);
+          if (parsed.notActivity) return;
+          if (!isRun(parsed)) { skipped++; return; }
+          const sum = summarize(analyzeTrack(parsed, true), { name: item.name, data: new Blob([item.data]) });
+          if (a.activityName) Object.assign(sum, { title: a.activityName, named: true });
+          prof = { ...parsed.profile, ...prof };                 // Garmin lists the newest first
+          tracks.push(sum);
+        }, 0);
+      } catch (e) {
+        if (e.away || e.status === 429 || e.status === 401 || e.status === 403) { if (!tracks.length) throw e; left = todo.length - i; break; }
+        failed++;
+      }
+    }
+    let vo2days = {};
+    try { vo2days = readVO2(await garmin(`/rom/vo2?from=${isoDay(new Date(Math.max(from, now - 179 * 864e5)))}&to=${isoDay(new Date(now))}`)); } catch (e) {}   // nice to have
+    S.garmin.at = now; saveGarmin();
+    if (!tracks.length && !Object.keys(vo2days).some(k => S.vo2days[k] !== vo2days[k])) { if (failed) setMsg(`Garmin: ${failed} run${failed === 1 ? '' : 's'} couldn't be read.`, 'err'); else say('Up to date with Garmin. No new runs.'); return; }
+    if (!tracks.length && !S.all.length) { say('Garmin has no runs in the last 90 days.'); return; }
+    const place = (quiet || !tracks.length) && { settingsOpen: S.settingsOpen, y: scrollY };
+    const a = await adopt({ tracks, skipped, prof, vo2days, label: 'Garmin', openNew: !quiet });
+    if (place) { S.settingsOpen = place.settingsOpen; render(); scrollTo(0, place.y); }
+    if (!a.saved) return;
+    const extra = `${failed ? ` · ${failed} couldn't be read` : ''}${left ? ` · ${left} left, try again in a while` : ''}`;
+    if (a.added || extra) setMsg(`Added ${a.added.toLocaleString()} run${a.added === 1 ? '' : 's'} from Garmin${extra}`, 'ok');
+    else say('Up to date with Garmin. No new runs.');
+  } finally { S.busy = false; renderGarminBox(); }
+}
+function renderGarminBox() {
+  const el = $('#garminBody'), g = S.garmin;
+  if (!el) return;
+  $('#garminBox summary').textContent = `Garmin import${g.on ? ' — connected' : ''}`;
+  if (!isOnline()) { el.innerHTML = '<p class="note wide">Turn on <b>Online features</b> in Settings to import from Garmin.</p>'; return; }
+  el.innerHTML = g.on
+    ? `<p class="wide" style="margin:0">Connected through ${isRelay() ? `your relay at <b>${esc(new URL(g.url).host)}</b>` : 'the <b>helper on this computer</b>'}${g.at ? `, last checked ${new Date(g.at).toLocaleString()}` : ''}</p>
+      <div class="actions wide"><button class="btn small go" type="button" data-garmin="sync">Get new runs</button><button class="btn small" type="button" data-garmin="disconnect">Disconnect</button></div>
+      <label class="check wide"><input type="checkbox" id="gaAuto" ${g.auto ? 'checked' : ''}><span>Get new runs from Garmin whenever the app opens</span></label>
+      <p class="note wide">Looks for runs since your latest one, plus a week. ${S.all.length ? '' : 'With nothing loaded it gets the last 90 days. '}For older years, load your Garmin account export first.</p>`
+    : `<ol class="steps">
+        <li>Start the <b>Run-O-Matic Garmin helper</b> on this computer (Mac, Windows or Linux), or set up your own online relay. It asks for your Garmin personal key and shows a code. Never type the key here.</li>
+        <li>Enter the code. Change the address only if you use a relay:
+          <div class="actions"><input class="field" id="gaCode" type="password" placeholder="Code" style="width:220px" autocomplete="off" aria-label="Code"><input class="field" id="gaUrl" value="${esc(g.url || GARMIN_HOME)}" style="width:260px" autocomplete="off" aria-label="Address"><button class="btn small go" type="button" data-garmin="connect">Connect</button></div></li>
+      </ol>
+      <p class="note wide">Your key stays in the helper or relay. This app can only list your activities, download their files and read your VO2 max.</p>`;
+}
+async function garminAction(act) {
+  try {
+    await ready;
+    if (act === 'connect') {
+      const url = $('#gaUrl').value.trim().replace(/\/+$/, '').replace('//localhost:', '//127.0.0.1:');
+      if (url !== GARMIN_HOME && !/^https:\/\/[\w.-]+\.workers\.dev$/.test(url)) throw new Error(`the address should be ${GARMIN_HOME} for the helper, or https://….workers.dev for a relay.`);
+      S.garmin = { url, code: $('#gaCode').value.trim() };
+      setMsg('Connecting…');
+      const st = await garmin('/rom/status');
+      if (!st.ready) throw new Error('connected, but it has no Garmin key yet. Add the key there first.');
+      Object.assign(S.garmin, { on: true, auto: true }); saveGarmin(); renderGarminBox();
+      await garminSync();
+    } else if (act === 'sync') await garminSync();
+    else if (act === 'disconnect') { S.garmin = {}; saveGarmin(); renderGarminBox(); setMsg('Disconnected from Garmin. Your runs stay here.', 'ok'); }
+  } catch (e) { console.error(e); setMsg('Garmin: ' + e.message, 'err'); }
+}
 function stravaSegmentsHTML(act) {
   const efforts = act?.segment_efforts || [];
   const u = uName();
@@ -3479,14 +3725,15 @@ function addCSV(rows) {
   S.csvRows = S.csvRows.concat(fresh);
 }
 // Returns what changed so the caller can word its message.
-async function adopt({ tracks, csvRows = [], skipped = 0, prof = {}, label, replace, openNew }) {
+async function adopt({ tracks, csvRows = [], skipped = 0, prof = {}, vo2days = {}, label, replace, openNew }) {
   const first = replace || !S.all.length, before = first ? 0 : S.all.length;
-  if (first) Object.assign(S, { tracks: [], csvRows: [], prof: {}, removed: [], skipped, label, range: rangeOf('all'), all: [], L: null, view: null, cur: null, curRun: null });
+  if (first) Object.assign(S, { tracks: [], csvRows: [], prof: {}, removed: [], vo2days: {}, skipped, label, range: rangeOf('all'), all: [], L: null, view: null, cur: null, curRun: null });
   else S.label = 'your runs';
   const newest = S.tracks.length ? S.tracks[S.tracks.length - 1].key : 0;
   const m = mergeTracks(S.tracks, tracks);
   S.tracks = m.tracks;
   addCSV(csvRows);
+  S.vo2days = { ...S.vo2days, ...vo2days };
   S.prof = tracks.some(t => t.key > newest) ? { ...S.prof, ...prof } : { ...prof, ...S.prof };
   Object.assign(S, { detail: first ? null : S.detail, sel: null, full: null, settingsOpen: false });
   buildRuns();
@@ -3518,7 +3765,7 @@ async function keepRuns(put, del = [], wipe = false) {
       await IDB.write(rows.map(t => [t.sid, t]), dels);
     }
     S.savedAt = Date.now();
-    await IDB.write([['runs:meta', { v: 1, at: S.savedAt, csvRows: S.csvRows, prof: S.prof, skipped: S.skipped, removed: S.removed }]]);
+    await IDB.write([['runs:meta', { v: 2, vo2days: S.vo2days, at: S.savedAt, csvRows: S.csvRows, prof: S.prof, skipped: S.skipped, removed: S.removed }]]);
     renderSaved();
     return true;
   } catch (e) {
@@ -3533,6 +3780,21 @@ async function forgetSaved() {
   S.savedAt = null;
 }
 let ready = Promise.resolve();       // imports wait for the saved runs, so they are added to them
+// Runs saved by an earlier version are worked out again from their saved files, to pick up fixes and new figures.
+async function reanalyze(tracks) {
+  let n = 0;
+  for (const t of tracks) {
+    if (++n % 50 === 0) { setMsg(`Updating your saved runs… ${n.toLocaleString()} of ${tracks.length.toLocaleString()}`); await tick(); }
+    try {
+      const streams = t.src?.strava && t.best ? await IDB.get('strava:streams:' + t.src.strava) : null;
+      const parsed = t.src?.data ? parseSource({ name: t.src.name, data: new Uint8Array(await t.src.data.arrayBuffer()) })
+        : streams ? stravaToParsed({ start_date: t.date.toISOString(), name: t.title }, streams) : null;
+      if (!parsed) continue;
+      const { title, named, type, gear, fileName, src } = t;
+      Object.assign(t, summarize(analyzeTrack(parsed, true), src), { title, named, type, gear, fileName });
+    } catch (e) {}                       // keep it as it was saved
+  }
+}
 async function loadSaved() {
   if (!S.set.keep) return false;
   setMsg(tx('⌛ Loading your saved runs…', 'Opening your saved runs…'));
@@ -3540,13 +3802,15 @@ async function loadSaved() {
     const meta = await IDB.get('runs:meta'), tracks = meta ? await IDB.all(RUN_PRE) : [];
     setMsg('');
     if (S.all.length || !meta || !(tracks.length || meta.csvRows.length)) return false;   // files were opened meanwhile, or nothing saved
+    if (meta.v < 2) await reanalyze(tracks);
     tracks.sort((a, b) => a.key - b.key);
-    Object.assign(S, { tracks, csvRows: meta.csvRows, prof: meta.prof, skipped: meta.skipped, removed: meta.removed || [], savedAt: meta.at, label: 'your saved runs' });
+    Object.assign(S, { tracks, csvRows: meta.csvRows, prof: meta.prof, skipped: meta.skipped, removed: meta.removed || [], vo2days: meta.vo2days || {}, savedAt: meta.at, label: 'your saved runs' });
     buildRuns(); firstRange(); S.L = analyzeLog();
     document.body.classList.add('has-data');
     S.view = 'log';
     render(); syncSettings(); renderSaved();
     bumpOdo(S.all.reduce((d, r) => d + r.dist, 0));
+    if (meta.v < 2) await keepRuns(S.tracks);
     return true;
   } catch (e) { console.error(e); setMsg(`Couldn't open your saved runs: ${e?.message || e}`, 'err'); return false; }
 }
@@ -3564,6 +3828,7 @@ async function removeRun() {
   if (!t || !confirm(`Remove “${run.title}” (${fmtDate(run.date)}) from the app? Your original file isn't touched.`)) return;
   S.tracks = S.tracks.filter(x => x !== t);
   if (t.stravaId) S.removed.push(t.stravaId);
+  S.removed.push(`t${t.key}`);
   S.scroll = {};
   buildRuns(); S.L = analyzeLog();
   goLog();
@@ -3593,7 +3858,8 @@ function setMsg(text, cls) {
 
 async function ingest(fileList, replace) {
   const files = [...fileList];
-  if (!files.length || S.busy) return;
+  if (!files.length) return;
+  if (S.busy) { setMsg('Still working on the last import. Please try again in a moment.', 'err'); return; }
   S.busy = true;
   S.failed = 0;
   try {
@@ -3603,7 +3869,9 @@ async function ingest(fileList, replace) {
     let prof = {}, profAt = 0, skipped = 0, lastErr = null, seen = 0, lastPaint = performance.now();
     // Each file is analyzed as it is unpacked and only runs are kept (as Blobs, which the browser can
     // move to disk), so a many-year export never has to fit in memory at once.
+    let vo2days = {}, vo2Files = 0;
     const onItem = async item => {
+      if (VO2_FILES.test(item.name)) { vo2Files++; try { const got = readVO2(JSON.parse(new TextDecoder().decode(item.data))); vo2days = /MaxMet/i.test(item.name) ? { ...vo2days, ...got } : { ...got, ...vo2days }; } catch (e) { S.failed++; } return; }
       if (/\.csv$/i.test(item.name)) { csvItems.push(item); return; }
       seen++;
       if (performance.now() - lastPaint > 200) { setMsg(`${tx('⌛ Crunching file', 'Analyzing file')} ${seen.toLocaleString()} · ${tracks.length.toLocaleString()} runs found…`); await tick(); lastPaint = performance.now(); }
@@ -3617,15 +3885,15 @@ async function ingest(fileList, replace) {
       } catch (e) { S.failed++; lastErr = e; }
     };
     for (const f of files) await expand(f, f.name, onItem, 0);
-    if (!seen && !csvItems.length) throw new Error('No running files found (looking for .fit, .gpx, .tcx, .csv or .zip).');
+    if (!seen && !csvItems.length && !vo2Files) throw new Error('No running files found (looking for .fit, .gpx, .tcx, .csv or .zip).');
     if (seen === 1 && lastErr) throw lastErr;
     let csvRows = [];
     for (const c of csvItems) {
       try { csvRows = csvRows.concat(parseCSVLog(new TextDecoder().decode(c.data)).rows); }
       catch (e) { if (!seen && csvItems.length === 1) throw e; }
     }
-    if (!tracks.length && !csvRows.length) throw lastErr || new Error('No runs found in those files.');
-    const failed = S.failed, a = await adopt({ tracks, csvRows, skipped, prof, label: files.length === 1 ? files[0].name : `${files.length} files`, replace, openNew: true });
+    if (!tracks.length && !csvRows.length && !(S.all.length && Object.keys(vo2days).length)) throw lastErr || new Error('No runs found in those files.');
+    const failed = S.failed, a = await adopt({ tracks, csvRows, skipped, prof, vo2days, label: files.length === 1 ? files[0].name : `${files.length} files`, replace, openNew: true });
     const total = S.all.reduce((s, r) => s + r.dist, 0), bad = failed ? ` · ${failed} file(s) skipped` : '';
     if (a.first) bumpOdo(total);
     if (!a.saved) return;                       // keep the "couldn't save" message on screen
@@ -3750,7 +4018,7 @@ $('#settings').addEventListener('change', e => {
   else if (k === 'mapStyle') s.mapStyle = v;
   LS.set('rom-settings', s);
   syncSettings();
-  if (k === 'online') renderStravaBox();
+  if (k === 'online') { renderGarminBox(); renderStravaBox(); }
   if (S.view === 'plan') render(); else recompute();
 });
 
@@ -3771,6 +4039,7 @@ document.addEventListener('click', async ev => {
     if (c) { if (t.dataset.mapzoom === 'fit') { c._refit = true; renderChart(c); } else zoomMap(c, t.dataset.mapzoom === 'in' ? 2 : 0.5); }
   } else if (t.dataset.plan) planOp(t.dataset.plan);
   else if (t.dataset.strava) stravaAction(t.dataset.strava);
+  else if (t.dataset.garmin) garminAction(t.dataset.garmin);
   else if (act === 'plan') openPlanner();
   else if (act === 'planback') { S.view = S.prevView; S.prevView = null; render(); }
   else if (act === 'dem') toggleDEM();
@@ -3828,6 +4097,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'rpe') recompute();
+  else if (e.target.id === 'gaAuto') { S.garmin.auto = e.target.checked; saveGarmin(); }
   else if (e.target.id === 'stAuto') { S.set.autoSync = e.target.checked; LS.set('rom-settings', S.set); }
   else if (e.target.id === 'planSnap') { S.plan.snap = e.target.checked; savePlan(); }
   else if (e.target.id === 'planName') { S.plan.name = e.target.value; savePlan(); }
@@ -3859,6 +4129,7 @@ function syncUnitButtons() {
 }
 syncUnitButtons();
 syncSettings();
+renderGarminBox();
 renderStravaBox();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { TH = null; render(); });
 
@@ -3876,6 +4147,7 @@ addEventListener('drop', e => { e.preventDefault(); if (!drop.contains(e.target)
   renderSaved();
   ready = loadSaved();
   await ready;
+  if (S.garmin.on && S.garmin.auto && isOnline()) await garminSync({ quiet: true }).catch(e => setMsg(`Garmin: new runs weren't checked. ${e.message[0].toUpperCase()}${e.message.slice(1)}`, 'err'));
   if (S.set.autoSync && isOnline() && S.strava.token) stravaSync({ quiet: true }).catch(e => setMsg('Strava: ' + e.message, 'err'));
 })();
 </script>
