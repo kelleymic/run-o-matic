@@ -460,6 +460,7 @@ body.has-full{overflow:hidden}
 .racebox label.check{display:flex; align-items:center; gap:6px; font-weight:600}
 .racebox label.check input{margin:0}
 .racetable small{display:none}
+.note.hint{margin:0 0 14px}
 .racetable .medal{margin:0 6px 0 0}
 .thsort{all:unset; cursor:pointer}
 .thsort:focus-visible{outline:2px solid; outline-offset:2px}
@@ -1464,9 +1465,13 @@ function byStart(map) {
   };
 }
 function applyNotes(runs) {
-  const noteAt = byStart(S.notes), infoAt = byStart(S.info), usual = usualPaces(runs), maxHR = eff().maxHR;
+  const noteAt = byStart(S.notes), infoAt = byStart(S.info), usual = usualPaces(runs);
+  // A wrist sensor can spike to 220, which would make every real race look easy, so the top few runs are left out
+  const maxHR = S.set.maxHR || percentile(runs.map(r => r.maxhr || null), 0.95) || eff().maxHR;
   runs.forEach((r, i) => {
     const ik = infoAt(r), info = ik == null ? null : S.info[ik];
+    r.gInfo = !!info;
+    r.gRace = !!info?.race;
     if (info?.name && !r.named) { r.title = info.name; r.named = true; }
     const nk = noteAt(r), n = nk == null ? {} : S.notes[nk];
     r.noteKey = nk ?? r.key;
@@ -1627,6 +1632,10 @@ function racesHTML(L) {
   if (maybe.length) h += `<div class="subt">${maybe.length === 1 ? '1 run looks' : `${maybe.length} runs look`} like a race</div>
     <div class="sunk" style="max-height:300px"><table><thead><tr><th class="l">Date</th><th class="l">Name</th><th>Distance</th><th>Time</th><th class="l">Why</th><th class="l">Race?</th></tr></thead><tbody>
     ${maybe.map(r => `<tr ${open(r)}><td class="l">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}</td><td>${fmtDist(r.dist)} ${u}</td><td>${fmtDur(r.elapsed || r.time)}</td><td class="wrap">${esc(r.suggest)}</td><td class="l act">${raceBtn(r, 'yes', 'Yes', true)} ${raceBtn(r, 'no', 'No')}</td></tr>`).join('')}</tbody></table></div>`;
+  else {
+    const got = list.filter(r => r.gInfo).length, tagged = list.filter(r => r.gRace).length;
+    h += `<p class="note hint">No runs to suggest among the ${list.length.toLocaleString()} in ${S.range.mode === 'all' ? 'all dates' : 'the dates chosen under Show'}. Garmin or Strava names and race tags are loaded for ${got.toLocaleString()} of them, with ${tagged.toLocaleString()} tagged as races.${got ? '' : ' To get them from Garmin, load your account export .zip again. Runs won’t be doubled.'}</p>`;
+  }
   if (!races.length) return h + `<p class="empty">No races marked${S.range.mode === 'all' ? '' : ' in these dates'} yet. ${maybe.length ? 'Answer Yes above, or open' : 'Open'} any run and tick <b>This was a race</b>.</p>`;
   // The editor sits above the table, so a narrow screen never has to scroll sideways to reach it
   const editing = races.find(r => r.key === S.raceEdit);
