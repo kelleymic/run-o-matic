@@ -23,6 +23,7 @@ To build it yourself, install [Go](https://go.dev) and run `go build` in `garmin
 
 Garmin's personal keys are meant for tools you run yourself, so each person needs their own relay. Do not share one.
 
-1. In a [Cloudflare](https://dash.cloudflare.com) account, create a Worker and replace its code with `garmin/relay/worker.js`.
-2. In the Worker's settings, add two secrets: `GARMIN_KEY` (your Garmin key) and `ACCESS_CODE` (a long random code, at least 16 characters).
-3. In Run-O-Matic, open Garmin import, enter the access code and the Worker's address (`https://….workers.dev`), and choose Connect.
+1. In a [Cloudflare](https://dash.cloudflare.com) account, go to Workers & Pages → Create application → Start with Hello World!, and deploy it. Don't use the file uploader; it asks for `wrangler deploy`.
+2. Open the Worker, choose Edit code, replace everything with `garmin/relay/worker.js`, and deploy.
+3. In the Worker's Settings, under Variables and Secrets, add two secrets: `GARMIN_KEY` (your Garmin key) and `ACCESS_CODE` (a long random code, at least 16 characters).
+4. In Run-O-Matic, open Garmin import, enter the access code and the Worker's address (`https://….workers.dev`), and choose Connect.
