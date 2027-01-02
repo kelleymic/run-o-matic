@@ -4,7 +4,9 @@ A single-page app that displays and analyzes runs from GPS recordings, mostly fr
 
 ## Run it
 
-Download `index.html` and open it in a browser. There is nothing to install or build. Run files (FIT, GPX, TCX and similar) are read in the browser.
+Open <https://kelleymic.github.io/run-o-matic/>, or download `index.html` and open it in a browser. There is nothing to install or build. Run files (FIT, GPX, TCX and similar) are read in the browser.
+
+Runs you choose to keep are saved in the browser, separately for the web address and for a downloaded copy.
 
 Map tiles, weather, elevation, places, routing, and Garmin and Strava import need the network. They are off until **Online features** is switched on in Settings.
 
@@ -20,5 +22,5 @@ Setup for the helper and the relay is in [garmin/README.md](garmin/README.md).
 
 ## Known issues
 
-- Strava and Garmin import have only been tested against simulated services, not real accounts.
+- Garmin import through the online relay works with a real account. The helper and Strava import have only been tested against simulated services.
 - VO2 max is Garmin's own value where the files include it. Otherwise it is a rough estimate from pace, hills and heart rate.
