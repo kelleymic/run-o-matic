@@ -450,6 +450,24 @@ body.has-full{overflow:hidden}
 :root .win.full canvas{height:max(180px,calc((100vh - var(--bar,0px) - 200px) / var(--n,1)))}
 :root .win.full .sunk, :root .win.full .notepad{max-height:none !important}
 :root .win.full .cal{--cell:clamp(11px,calc((100vw - 60px) / 53 - 3px),30px)}
+/* names and races */
+.titlerow{display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px}
+.titlerow .field{flex:1 1 220px; max-width:520px; width:auto}
+.racebox{display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; margin:12px 0 0; font-size:13px}
+.racebox .field{width:100px}
+.racebox select.field{width:auto}
+.racebox .note{margin:0}
+.racebox label.check{display:flex; align-items:center; gap:6px; font-weight:600}
+.racebox label.check input{margin:0}
+.racetable small{display:none}
+@media (max-width:520px){ .racetable .d{display:none} .racetable small{display:block; opacity:.7} .racetable th, .racetable td{padding-left:4px; padding-right:4px} :root .racetable td.wrap{min-width:0; white-space:normal} }
+.editbox{margin:0 0 12px; font-size:13px}
+.editbox .note{margin-left:6px}
+.editbox .racebox{margin-top:8px}
+.editbox .racebox .note{margin:0}
+td.act{white-space:nowrap}
+.medal.race{background:#fde68a; color:#000; border-color:#b45309}
+#side .racesonly{margin:0; padding:10px 14px 4px}
 </style>
 </head>
 <body>
@@ -536,6 +554,7 @@ body.has-full{overflow:hidden}
     <span>Keep these runs in this browser, so they open by themselves next time and you only add new ones?</span>
     <span class="keepbtns"><button class="btn small go" type="button" data-keep="yes">Keep them</button> <button class="btn small" type="button" data-keep="no">Not now</button></span>
   </div>
+  <input type="file" id="fileBackup" accept=".json,application/json" hidden aria-label="Backup file to restore">
   <input type="file" id="fileNew" multiple accept=".gpx,.tcx,.fit,.csv,.zip,.gz" hidden aria-label="Files to start over with">
   <aside id="side" class="modern-only" aria-label="Runs" hidden></aside>
   <div id="results"></div>
@@ -585,6 +604,7 @@ const S = {
   sel: null, hoverX: null, weekMetric: 'dist', splitTab: 'splits', sortKey: 'date', sortDir: -1, showAll: false, odo: 0,
   layout: LS.get('rom-layout', 'tabs'), folds: LS.get('rom-folds', {}), tab: 'runs', runTab: 'overview', settingsOpen: false, scroll: {}, lastKey: null,
   removed: [], savedAt: null, vo2days: {}, vo2cal: 1,
+  notes: LS.get('rom-notes', {}), info: {}, racesOnly: false, renaming: null, raceEdit: null, otherDist: null,
   garmin: LS.get('rom-garmin', {}),
   all: [], range: { mode: 'all', from: null, to: null }, full: null, fullY: 0,   // all = every loaded run; runs = those inside the date range
 };
@@ -1386,6 +1406,215 @@ function summarize(A, item) {
   };
 }
 
+/* ============================ NAMES & RACES ============================
+   What you say about a run (its name, whether it was a race, the official result) is kept apart from
+   the run itself, by start time, so loading or importing the run again never overwrites it. */
+
+const STD_DIST = [[1609.344, '1 mile'], [5000, '5K'], [6437.376, '4 mile'], [8000, '8K'], [8046.72, '5 mile'], [10000, '10K'], [12000, '12K'], [15000, '15K'],
+  [16093.44, '10 mile'], [20000, '20K'], [21097.5, 'Half marathon'], [25000, '25K'], [30000, '30K'], [42195, 'Marathon'], [50000, '50K'], [80467.2, '50 mile'], [100000, '100K']];
+const isStd = m => STD_DIST.some(s => Math.abs(s[0] - m) < 1);
+// A GPS track of a race usually reads a little long
+function stdDist(m) {
+  let best = null, err = 1;
+  for (const s of STD_DIST) { const e = m / s[0] - 1; if (e > -0.015 && e < 0.035 && Math.abs(e) < err) { best = s; err = Math.abs(e); } }
+  return best;
+}
+const distName = m => STD_DIST.find(s => Math.abs(s[0] - m) < 1)?.[1] || `${fmtDist(m)} ${uName()}`;
+
+const RACE_NAME = /\b(race|parkrun|turkey trot|championships?|grand prix|marathon|5\s?k|8\s?k|10\s?k|15\s?k|10[- ]?miler?)\b/i;
+const NOT_RACE_NAME = /\b(pace|paced|training|tempo|easy|recovery|warm[- ]?up|cool[- ]?down|long run|practice|intervals?|repeats?|workout|shake[- ]?out|pre[- ]?race|post[- ]?race)\b/i;
+function raceHint(r, info, usual, maxHR) {
+  if (info?.race) return `${info.by || 'Garmin'} marks it as a race`;
+  if (r.named && RACE_NAME.test(r.title) && !NOT_RACE_NAME.test(r.title)) return 'its name';
+  const std = stdDist(r.dist);
+  if (!std || std[0] < 5000 || !(r.time > 0)) return null;
+  if (std[0] === 42195) return 'it is marathon length';
+  if (!usual || r.elapsed > r.time * 1.05 || (r.hr && r.hr < 0.83 * maxHR)) return null;
+  return r.time / r.dist < usual * (std[0] > 21000 ? 0.94 : 0.9) ? 'a race distance, much faster than your usual pace' : null;
+}
+// Your middle pace in the two months either side of each run (runs are in date order)
+function usualPaces(runs) {
+  let a = 0, b = 0;
+  const span = 60 * 864e5;
+  return runs.map((r, i) => {
+    while (r.date - runs[a].date > span) a++;
+    while (b < runs.length && runs[b].date - r.date <= span) b++;
+    if (!stdDist(r.dist)) return null;
+    const p = [];
+    for (let j = a; j < b; j++) if (j !== i && runs[j].dist > 800 && runs[j].time > 0) p.push(runs[j].time / runs[j].dist);
+    return p.length >= 5 ? percentile(p, 0.5) : null;
+  });
+}
+// Find what was noted for a run, allowing for sources that disagree by a few seconds on when it started
+function byStart(map) {
+  const keys = Object.keys(map).map(Number).sort((a, b) => a - b);
+  return r => {
+    if (map[r.key]) return r.key;
+    const i = nearestIdx(keys, r.key);
+    return i >= 0 && Math.abs(keys[i] - r.key) < (r.stravaId ? 180e3 : 90e3) ? keys[i] : null;
+  };
+}
+function applyNotes(runs) {
+  const noteAt = byStart(S.notes), infoAt = byStart(S.info), usual = usualPaces(runs), maxHR = eff().maxHR;
+  runs.forEach((r, i) => {
+    const ik = infoAt(r), info = ik == null ? null : S.info[ik];
+    if (info?.name && !r.named) { r.title = info.name; r.named = true; }
+    const nk = noteAt(r), n = nk == null ? {} : S.notes[nk];
+    r.noteKey = nk ?? r.key;
+    r.ownTitle = r.title;
+    r.renamed = !!n.name;
+    if (n.name) { r.title = n.name; r.named = true; }
+    const std = stdDist(r.dist);
+    r.race = n.race ? { dist: n.dist || (std ? std[0] : r.dist), time: n.time || r.elapsed || r.time } : null;
+    r.suggest = n.race == null ? raceHint(r, info, usual[i], maxHR) : null;
+  });
+}
+// Only keep the fields we know, whatever a file holds
+function cleanNote(n) {
+  const out = { t: +n.t || 0 };
+  if (typeof n.name === 'string' && n.name.trim()) out.name = n.name.trim().slice(0, 120);
+  if (typeof n.race === 'boolean') out.race = n.race;
+  for (const k of ['dist', 'time']) if (Number.isFinite(n[k]) && n[k] > 0) out[k] = n[k];
+  return out;
+}
+function saveNotes() {
+  try { localStorage.setItem('rom-notes', JSON.stringify(S.notes)); }
+  catch (e) { setMsg('That couldn’t be saved in this browser: it is out of space.', 'err'); }
+}
+function setNote(run, patch) {
+  S.notes[run.noteKey] = cleanNote({ ...S.notes[run.noteKey], ...patch, t: Date.now() });
+  setMsg('');
+  saveNotes();
+  recompute();
+}
+
+// Names and race tags Garmin keeps for each activity (account export, or the import's activity list)
+function readGarminInfo(json) {
+  const out = {};
+  const walk = o => {
+    if (Array.isArray(o)) { o.forEach(walk); return; }
+    if (!o || typeof o !== 'object') return;
+    if (o.activityId != null) {
+      const at = typeof o.beginTimestamp === 'number' ? o.beginTimestamp : typeof o.startTimeGmt === 'number' ? o.startTimeGmt : garminStart(o);
+      const kind = String(o.activityType?.typeKey || o.activityType || ''), name = String(o.activityName || o.name || '').trim().slice(0, 120);
+      const race = o.eventType?.typeKey === 'race' || o.eventType === 'race' || o.eventTypeId === 1 || o.eventType?.typeId === 1;
+      if (at > 0 && (!kind || /run|jog/i.test(kind)) && (name || race)) out[at] = { ...(name && { name }), ...(race && { race }) };
+      return;
+    }
+    for (const k in o) if (o[k] && typeof o[k] === 'object') walk(o[k]);
+  };
+  walk(json);
+  return out;
+}
+const infoChanged = info => Object.entries(info).some(([k, v]) => Object.entries(v).some(([f, x]) => S.info[k]?.[f] !== x));
+
+/* ---------- editing, the Races page and the backup file ---------- */
+const raceBtn = (r, what, label, go) => `<button class="btn small${go ? ' go' : ''}" type="button" data-race="${what}" data-run="${r.idx}">${label}</button>`;
+const raceCheck = r => `<label class="check"><input type="checkbox" data-racefield="race" data-run="${r.idx}" ${r.race ? 'checked' : ''}><span>This was a race</span></label>`;
+function raceEditor(r) {
+  const n = S.notes[r.noteKey] || {}, u = uName(), std = stdDist(r.dist), id = `data-run="${r.idx}"`;
+  const other = S.otherDist === r.key || (!!n.dist && !isStd(n.dist));
+  return `${raceCheck(r)}
+    <label>Distance <select class="field" data-racefield="dist" ${id}>
+      <option value="">${std ? `${std[1]} (from GPS)` : `${fmtDist(r.dist)} ${u} (as measured)`}</option>
+      ${STD_DIST.map(([m, l]) => `<option value="${m}" ${!other && n.dist === m ? 'selected' : ''}>${l}</option>`).join('')}
+      <option value="other" ${other ? 'selected' : ''}>Other…</option></select></label>
+    ${other ? `<label>${u} <input class="field" inputmode="decimal" data-racefield="other" ${id} value="${n.dist ? (n.dist / uLen()).toFixed(2) : ''}" aria-label="Distance in ${u}"></label>` : ''}
+    <label>Official time <input class="field" data-racefield="time" ${id} value="${n.time ? fmtDur(n.time) : ''}" placeholder="${fmtDur(r.elapsed || r.time)}"></label>
+    <span class="note">${fmtPace(r.race.time / (r.race.dist / uLen()))} /${u}${n.time ? '' : ' · using the watch’s elapsed time until you enter the official one'}</span>`;
+}
+const raceBox = r => `<div class="racebox">${r.race ? raceEditor(r)
+  : r.suggest ? `<span><b>This looks like a race</b> (${esc(r.suggest)}).</span> ${raceBtn(r, 'yes', 'Yes, it was', true)} ${raceBtn(r, 'no', 'Not a race')}`
+  : raceCheck(r)}</div>`;
+// Redraw only once the browser has finished moving the cursor, then put it back in the same box
+function afterChange(work) {
+  setTimeout(() => {
+    const a = document.activeElement, f = a?.dataset.racefield, run = a?.dataset.run;
+    work();
+    if (f) $(`#results [data-racefield="${f}"][data-run="${run}"]`)?.focus({ preventScroll: true });
+  });
+}
+function raceField(el) {
+  const r = S.all[+el.dataset.run], f = el.dataset.racefield;
+  if (!r) return;
+  const v = el.value.trim(), checked = el.checked, note = patch => afterChange(() => setNote(r, patch));
+  if (f === 'race') note({ race: checked });
+  else if (f === 'dist') {
+    S.otherDist = v === 'other' ? r.key : null;
+    if (v === 'other') afterChange(render); else note({ dist: v ? +v : null });
+  } else if (f === 'other') {
+    const d = parseFloat(v.replace(',', '.'));
+    if (v && !(d > 0)) { setMsg('Enter the distance as a number, such as 7.5.', 'err'); return; }
+    S.otherDist = null;
+    note({ dist: v ? d * uLen() : null });
+  } else {
+    if (v && !/^\d{1,3}(:[0-5]?\d){1,2}(\.\d+)?$/.test(v)) { setMsg('Enter the time as minutes:seconds or hours:minutes:seconds, such as 21:34 or 1:45:02.', 'err'); return; }
+    note({ time: v ? parseDur(v) : null });
+  }
+}
+function startRename(on) {
+  S.renaming = on ? S.curRun.key : null;
+  render();
+  if (on) { $('#runName')?.focus(); $('#runName')?.select(); }
+}
+function saveName() {
+  const name = $('#runName').value.trim(), run = S.curRun;
+  S.renaming = null;
+  setNote(run, { name: name === run.ownTitle ? null : name });
+}
+const raceTag = r => r.race ? ' <span class="medal race">Race</span>' : '';
+function racesHTML(L) {
+  const u = uName(), U = uLen(), list = [...L.list].reverse(), races = list.filter(r => r.race), maybe = list.filter(r => r.suggest);
+  const best = rs => { const m = new Map(); for (const r of rs) { const k = Math.round(r.race.dist), b = m.get(k); if (!b || r.race.time < b.race.time) m.set(k, r); } return m; };
+  const allTime = new Set(best(S.all.filter(r => r.race)).values()), inRange = [...best(races).values()].sort((a, b) => a.race.dist - b.race.dist);
+  const pace = r => fmtPace(r.race.time / (r.race.dist / U)), open = r => r.hasTrack ? `data-open="${r.idx}" title="Open this run"` : '';
+  let h = '';
+  if (maybe.length) h += `<div class="subt">${maybe.length === 1 ? '1 run looks' : `${maybe.length} runs look`} like a race</div>
+    <div class="sunk" style="max-height:300px"><table><thead><tr><th class="l">Date</th><th class="l">Name</th><th>Distance</th><th>Time</th><th class="l">Why</th><th class="l">Race?</th></tr></thead><tbody>
+    ${maybe.map(r => `<tr ${open(r)}><td class="l">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}</td><td>${fmtDist(r.dist)} ${u}</td><td>${fmtDur(r.elapsed || r.time)}</td><td class="wrap">${esc(r.suggest)}</td><td class="l act">${raceBtn(r, 'yes', 'Yes', true)} ${raceBtn(r, 'no', 'No')}</td></tr>`).join('')}</tbody></table></div>`;
+  if (!races.length) return h + `<p class="empty">No races marked${S.range.mode === 'all' ? '' : ' in these dates'} yet. ${maybe.length ? 'Answer Yes above, or open' : 'Open'} any run and tick <b>This was a race</b>.</p>`;
+  // The editor sits above the table, so a narrow screen never has to scroll sideways to reach it
+  const editing = races.find(r => r.key === S.raceEdit);
+  h += `<div class="subt">Your races</div>${editing ? `<div class="editbox"><b>${esc(editing.title)}</b> <span class="note">${fmtShortY(editing.date)}</span>${raceBox(editing)}</div>` : ''}<div class="sunk" style="max-height:440px"><table class="racetable"><thead><tr><th class="l d">Date</th><th class="l">Name</th><th>Distance</th><th>Time</th><th>Pace /${u}</th><th class="l"></th></tr></thead><tbody>
+    ${races.map(r => `<tr class="${r === editing ? 'cur' : ''}" ${open(r)}><td class="l d">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}<small>${fmtShortY(r.date)}</small></td><td class="wrap">${distName(r.race.dist)}</td><td>${fmtDur(r.race.time)}${allTime.has(r) ? medal(1) : ''}</td><td>${pace(r)}</td><td class="l act">${raceBtn(r, 'edit', S.raceEdit === r.key ? 'Done' : 'Edit')}</td></tr>`).join('')}</tbody></table></div>
+    <div class="subt">Best at each distance</div><div class="sunk"><table><thead><tr><th class="l">Distance</th><th>Time</th><th>Pace /${u}</th><th>Date</th></tr></thead><tbody>
+    ${inRange.map(r => `<tr ${open(r)}><td class="l">${distName(r.race.dist)}</td><td><b>${fmtDur(r.race.time)}</b></td><td>${pace(r)}</td><td>${fmtShortY(r.date)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="note">PR = your fastest marked race at that distance.</p>`;
+  return h;
+}
+
+const PROFILE_KEYS = ['maxHR', 'restHR', 'thrPace', 'weight', 'goalWeek', 'goalYear'];
+function saveBackup() {
+  const profile = { csvUnit: S.set.csvUnit };
+  for (const k of PROFILE_KEYS) profile[k] = S.set[k];
+  saveFile(JSON.stringify({ app: 'run-o-matic', v: 1, at: new Date().toISOString(), notes: S.notes, profile, units: S.units, segments: S.segments, rpe: S.rpe }, null, 1),
+    `run-o-matic-backup-${dayKey(new Date())}.json`, 'application/json');
+}
+async function restoreBackup(file) {
+  try {
+    const b = JSON.parse(await file.text());
+    if (b?.app !== 'run-o-matic' || !b.notes || typeof b.notes !== 'object') throw new Error('not a backup');
+    await ready;
+    let n = 0;
+    for (const [k, v] of Object.entries(b.notes)) {
+      if (!/^\d+$/.test(k) || !v || typeof v !== 'object' || (S.notes[k]?.t || 0) > (+v.t || 0)) continue;     // a newer change here wins
+      S.notes[k] = cleanNote(v); n++;
+    }
+    saveNotes();
+    for (const k of PROFILE_KEYS) if (Number.isFinite(b.profile?.[k])) S.set[k] = b.profile[k];
+    if (['auto', 'mi', 'km'].includes(b.profile?.csvUnit)) S.set.csvUnit = b.profile.csvUnit;
+    LS.set('rom-settings', S.set);
+    if (b.units === 'mi' || b.units === 'km') { S.units = b.units; LS.set('rom-units-v2', S.units); syncUnitButtons(); }
+    const point = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite);
+    for (const s of Array.isArray(b.segments) ? b.segments : []) if (s && point(s.a) && point(s.b) && s.len > 0 && !S.segments.some(x => x.id === String(s.id))) S.segments.push({ id: String(s.id), name: String(s.name).slice(0, 80), a: s.a, b: s.b, len: s.len });
+    LS.set('rom-segments', S.segments);
+    for (const [k, v] of Object.entries(b.rpe || {})) if (/^\d+$/.test(k) && v >= 1 && v <= 10) S.rpe[k] = +v;
+    LS.set('rom-rpe', S.rpe);
+    syncSettings(); recompute();
+    setMsg(`Restored your settings, and names or race marks for ${n.toLocaleString()} run${n === 1 ? '' : 's'}.`, 'ok');
+  } catch (e) { console.error(e); setMsg('That file couldn’t be restored. Choose a Run-O-Matic backup (.json).', 'err'); }
+}
+
 /* ============================ SEGMENTS & MATCHED RUNS ============================ */
 
 function segEfforts(seg, trk) {
@@ -1465,6 +1694,7 @@ function buildRuns() {
   const mx = runs.map(r => r.maxhr).filter(v => v > 100 && v < 230);
   S.hrRuns = mx.length;
   if (mx.length) S.obsMaxHR = maxOf(mx);
+  applyNotes(runs);
   applyRange();
 }
 // Everything on screen is worked out from S.runs, so the date range only has to be applied here.
@@ -2239,11 +2469,11 @@ function render() {
    One set of sections, three ways to show them:
    tabs = short pages, fold = one page of collapsible sections, side = run list beside the tabs. */
 
-const LOG_TABS = [['runs', 'Runs'], ['trends', 'Trends'], ['records', 'Records']];
+const LOG_TABS = [['runs', 'Runs'], ['races', 'Races'], ['trends', 'Trends'], ['records', 'Records']];
 const RUN_TABS = [['overview', 'Overview'], ['charts', 'Charts'], ['splits', 'Splits & zones'], ['efforts', 'Efforts']];
 // Each row holds one or two sections; the last item lists the tabs it shows on.
 const LOG_ROWS = [
-  [['runs', 'runs']], [['totals', 'trends']], [['cal', 'runs']], [['weekly', 'trends']], [['fit', 'trends'], ['prog', 'trends']],
+  [['runs', 'runs']], [['races', 'races']], [['totals', 'trends']], [['cal', 'runs']], [['weekly', 'trends']], [['fit', 'trends'], ['prog', 'trends']],
   [['trend', 'trends'], ['months', 'trends']], [['heat', 'trends'], ['dow', 'trends']], [['vo2', 'trends'], ['years', 'trends']],
   [['prs', 'records'], ['pred', 'records']], [['mysegs', 'records']], [['gear', 'records']], [['text', 'trends']],
 ];
@@ -2305,7 +2535,12 @@ function showTab() {
   $$('#results [data-sec]').forEach(e => { e.hidden = !e.dataset.on.split(' ').includes(cur); });
 }
 
-const runOrder = () => !S.L ? [] : sortedRuns(S.L).filter(r => r.hasTrack);
+// Previous / Next follow the list you are looking at, unless this run isn't in it
+const runOrder = () => {
+  if (!S.L) return [];
+  const shown = sortedRuns(S.L);
+  return (shown.some(r => r.key === S.curRun?.key) ? shown : sortedRuns(S.L, true)).filter(r => r.hasTrack);
+};
 function renderNav() {
   const main = $('#mainNav'), bar = $('#runBar');
   document.body.dataset.layout = S.layout;
@@ -2331,8 +2566,8 @@ function renderSide() {
   if (!show) { el.innerHTML = ''; return; }
   const y = el.scrollTop, all = sortedRuns(S.L), shown = S.showAll ? all : all.slice(0, 100);
   const th = (k, l) => `<th data-sort="${k}" aria-sort="${S.sortKey === k ? (S.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${l}${S.sortKey === k ? (S.sortDir < 0 ? ' ↓' : ' ↑') : ''}</th>`;
-  el.innerHTML = `<table><thead><tr>${th('date', `${all.length} run${all.length === 1 ? '' : 's'}`)}${th('dist', uName())}${th('pace', `/${uName()}`)}</tr></thead><tbody>${shown.map(r =>
-    `<tr class="${r.key === S.lastKey ? 'cur' : ''}" ${r.hasTrack ? `data-open="${r.idx}"` : ''}><td class="wrap">${esc(r.title)}<small>${fmtShortY(r.date)}</small></td><td>${fmtDist(r.dist)}</td><td>${fmtPace(r.pace)}</td></tr>`).join('')}</tbody></table>
+  el.innerHTML = `${racesSwitch()}<table><thead><tr>${th('date', `${all.length} ${S.racesOnly ? 'race' : 'run'}${all.length === 1 ? '' : 's'}`)}${th('dist', uName())}${th('pace', `/${uName()}`)}</tr></thead><tbody>${shown.map(r =>
+    `<tr class="${r.key === S.lastKey ? 'cur' : ''}" ${r.hasTrack ? `data-open="${r.idx}"` : ''}><td class="wrap">${esc(r.title)}${raceTag(r)}<small>${fmtShortY(r.date)}</small></td><td>${fmtDist(r.dist)}</td><td>${fmtPace(r.pace)}</td></tr>`).join('')}</tbody></table>
     ${all.length > 100 ? `<div class="more"><button class="btn small" type="button" data-action="showall">${S.showAll ? 'Show fewer' : `Show all ${all.length}`}</button></div>` : ''}`;
   el.scrollTop = y;
   const cur = $('tr.cur', el);
@@ -2430,7 +2665,7 @@ function toTop(behavior = 'auto') {
 }
 function goLog(tab) {
   savePlace();
-  Object.assign(S, { settingsOpen: false, full: null, view: 'log', prevView: null, cur: null, curRun: null, detail: null, sel: null });
+  Object.assign(S, { renaming: null, settingsOpen: false, full: null, view: 'log', prevView: null, cur: null, curRun: null, detail: null, sel: null });
   if (tab) S.tab = tab;
   render();
   restorePlace();
@@ -2471,7 +2706,9 @@ function runHTML(A) {
 
   let h = win(tx('🏆 RUN_STATS.EXE', 'Overview'), `
     ${S.all.length > 1 && S.ui === 'retro' ?`<div class="toolbar"><button class="btn small" type="button" data-action="back">← ${tx('BACK TO ALL RUNS', 'All runs')}</button></div>` : ''}
-    <h2 class="headline">${esc(title)}</h2>
+    ${run && S.renaming === run.key
+      ? `<div class="titlerow"><input class="field" id="runName" value="${esc(title)}" maxlength="120" aria-label="Run name"><button class="btn small go" type="button" data-action="savename">Save</button><button class="btn small" type="button" data-action="cancelname">Cancel</button>${run.renamed ? '<button class="btn small" type="button" data-action="resetname">Use original name</button>' : ''}</div>`
+      : `<div class="titlerow"><h2 class="headline">${esc(title)}</h2>${run ? '<button class="btn small" type="button" data-action="rename">Rename</button>' : ''}</div>`}
     <p class="subhead">${metaBits.map(esc).join(' · ')}<span id="runPlace">${place ? ' · ' + esc(place) : ''}</span>${stravaLink}</p>
     <div class="stats">
       ${stat('Distance', fmtDist(A.total), u)}
@@ -2493,6 +2730,7 @@ function runHTML(A) {
       ${fastest ? stat('Fastest split', fmtPace(fastest.pace), '/' + u, `${uw} ${fastest.n}`) : ''}
     </div>
     ${A.dropped || A.fixedDist ? `<p class="note">The watch recorded ${A.dropped ? `${A.dropped.toLocaleString()} impossible point${A.dropped === 1 ? '' : 's'}` : 'an impossible jump in distance'} in this run. ${A.dropped > 1 ? 'They are' : 'It is'} left out here; your file isn't changed.</p>` : ''}
+    ${run ? raceBox(run) : ''}
     <div class="rpe"><label for="rpe">Perceived exertion</label>
       <input type="range" id="rpe" min="0" max="10" step="1" value="${rpe}" aria-describedby="rpeHelp">
       <output id="rpeOut" for="rpe">${rpeText(rpe)}</output>
@@ -2665,9 +2903,10 @@ function updateSel() {
 
 /* ============================ RENDER: TRAINING LOG ============================ */
 
-function sortedRuns(L) {
+const racesSwitch = () => `<div class="toolbar racesonly"><span class="seg" role="group" aria-label="Which runs to list">${[[false, 'All runs'], [true, 'Races only']].map(([v, l]) => `<button class="btn small ${S.racesOnly === v ? 'on' : ''}" type="button" data-racesonly="${v ? 1 : ''}" aria-pressed="${S.racesOnly === v}">${l}</button>`).join('')}</span></div>`;
+function sortedRuns(L, every) {
   const k = S.sortKey, val = r => k === 'date' ? r.date : k === 'title' ? r.title.toLowerCase() : r[k] ?? -1;
-  return [...L.list].sort((a, b) => { const va = val(a), vb = val(b); return (va < vb ? -1 : va > vb ? 1 : 0) * S.sortDir; });
+  return (S.racesOnly && !every ? L.list.filter(r => r.race) : [...L.list]).sort((a, b) => { const va = val(a), vb = val(b); return (va < vb ? -1 : va > vb ? 1 : 0) * S.sortDir; });
 }
 function logHTML(L) {
   const u = uName(), runs = L.list.length, E = eff(), U = uLen();
@@ -2760,13 +2999,16 @@ function logHTML(L) {
   h += win(tx('📆 YEARS.TXT', 'Year by year'), `<div class="sunk"><table><thead><tr><th>Year</th><th>Runs</th><th>Distance</th><th>Time</th><th>Elevation</th><th>Longest</th></tr></thead><tbody>
     ${L.years.map(y => `<tr><td>${y.y}</td><td>${y.runs}</td><td>${fmtDist(y.dist, 0)} ${u}</td><td>${fmtDur(y.time)}</td><td>${fmtElev(y.elev)} ${eName()}</td><td>${fmtDist(y.longest)} ${u}</td></tr>`).join('')}</tbody></table></div>`, { k: 'years' });
 
+  h += win(tx('🏅 RACES.EXE', 'Races'), racesHTML(L), { k: 'races', bar: 'hot' });
+
   const cols = [['date', 'Date'], ['title', 'Name'], ['dist', 'Distance'], ['time', 'Time'], ['pace', `Pace /${u}`], ['asc', 'Elev'], ['hr', 'HR'], ['load', 'Effort']];
   const sorted = sortedRuns(L);
   const shown = S.showAll ? sorted : sorted.slice(0, 25);
-  h += win(tx('🗂️ ALL_RUNS.TXT', 'All runs'), `<div class="sunk runlist" style="max-height:560px"><table><thead><tr>${cols.map(([k, l], i) => `<th class="${i < 2 ? 'l' : ''}" data-sort="${k}" aria-sort="${S.sortKey === k ? (S.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${l}${S.sortKey === k ? (S.sortDir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead><tbody>
-    ${shown.map(r => `<tr class="${r.key === S.lastKey ? 'cur' : ''}" ${r.hasTrack ? `data-open="${r.idx}" title="Open run details"` : ''}><td class="l">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}${r.trk ? `<span class="note" data-geo="${geoKey(r.trk.lat[0], r.trk.lon[0])}">${S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])] ? ' · ' + esc(S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])]) : ''}</span>` : ''}</td><td>${fmtDist(r.dist)}</td><td>${fmtDur(r.time)}</td><td>${fmtPace(r.pace)}</td><td>${r.asc != null ? fmtElev(r.asc) : '--'}</td><td>${r.hr ? Math.round(r.hr) : '--'}</td><td>${r.load ? Math.round(r.load) : '--'}</td></tr>`).join('')}
+  h += win(tx('🗂️ ALL_RUNS.TXT', 'All runs'), `${racesSwitch()}<div class="sunk runlist" style="max-height:560px"><table><thead><tr>${cols.map(([k, l], i) => `<th class="${i < 2 ? 'l' : ''}" data-sort="${k}" aria-sort="${S.sortKey === k ? (S.sortDir < 0 ? 'descending' : 'ascending') : 'none'}">${l}${S.sortKey === k ? (S.sortDir < 0 ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead><tbody>
+    ${shown.map(r => `<tr class="${r.key === S.lastKey ? 'cur' : ''}" ${r.hasTrack ? `data-open="${r.idx}" title="Open run details"` : ''}><td class="l">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}${raceTag(r)}${r.trk ? `<span class="note" data-geo="${geoKey(r.trk.lat[0], r.trk.lon[0])}">${S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])] ? ' · ' + esc(S.geo[geoKey(r.trk.lat[0], r.trk.lon[0])]) : ''}</span>` : ''}</td><td>${fmtDist(r.dist)}</td><td>${fmtDur(r.time)}</td><td>${fmtPace(r.pace)}</td><td>${r.asc != null ? fmtElev(r.asc) : '--'}</td><td>${r.hr ? Math.round(r.hr) : '--'}</td><td>${r.load ? Math.round(r.load) : '--'}</td></tr>`).join('')}
     </tbody></table></div>
-    <div class="actions">${L.list.length > 25 ? `<button class="btn small" type="button" data-action="showall">${S.showAll ? 'Show fewer' : `Show all ${L.list.length}`}</button>` : ''}<span class="note" style="margin:0">${L.hasTracks ? 'Click a run to open its full analysis. ' : ''}Click a column to sort.</span></div>`, { k: 'runs', sub: tx('', `${L.list.length} total`) });
+    ${sorted.length ? '' : '<p class="empty">No races marked in these dates yet.</p>'}
+    <div class="actions">${sorted.length > 25 ? `<button class="btn small" type="button" data-action="showall">${S.showAll ? 'Show fewer' : `Show all ${sorted.length}`}</button>` : ''}<span class="note" style="margin:0">${L.hasTracks ? 'Click a run to open its full analysis. ' : ''}Click a column to sort.</span></div>`, { k: 'runs', sub: tx('', `${L.list.length} total`) });
   h += notepad();
   return h;
 }
@@ -2853,6 +3095,7 @@ function runSummary(A) {
   L.push(kv('Date', `${fmtDate(A.start)} ${fmtTime(A.start)}`));
   L.push(kv('File', run?.fileName || S.label));
   if (A.device) L.push(kv('Device', A.device));
+  if (run?.race) L.push(kv('Race', `${distName(run.race.dist)} in ${fmtDur(run.race.time)}`));
   L.push(section('THE BIG NUMBERS'));
   L.push(kv('Distance', `${fmtDist(A.total)} ${u}`));
   L.push(kv('Moving time', fmtDur(A.moving)));
@@ -2961,6 +3204,11 @@ function logSummary(L) {
   if (L.prs.length) {
     out.push(section('PERSONAL RECORDS'));
     for (const p of L.prs) out.push(kv(p.label, `${fmtDur(p.top[0].time).padStart(8)}  ${fmtPace(p.top[0].time / (p.D / U))} /${u}  ${fmtShortY(p.top[0].run.date)}`));
+  }
+  const raced = L.list.filter(r => r.race).reverse().slice(0, 15);
+  if (raced.length) {
+    out.push(section('RACES'));
+    for (const r of raced) out.push(`  ${fmtShortY(r.date).padEnd(12)} ${distName(r.race.dist).padEnd(14)} ${fmtDur(r.race.time).padStart(8)}  ${r.title.slice(0, 22)}`);
   }
   if (L.predictions.length) {
     out.push(section('RACE PREDICTIONS'));
@@ -3424,7 +3672,7 @@ async function stravaSync({ full = false, quiet = false } = {}) {
   const list = runs.map(a => ({
     id: a.id, start: a.start_date, name: a.name, type: a.sport_type || a.type, dist: a.distance, moving: a.moving_time, elapsed: a.elapsed_time,
     hr: a.average_heartrate || null, maxhr: a.max_heartrate || null, asc: a.total_elevation_gain ?? null, cad: a.average_cadence ? a.average_cadence * 2 : null,
-    gear: shoes[a.gear_id] || '', poly: a.map?.summary_polyline || '',
+    gear: shoes[a.gear_id] || '', poly: a.map?.summary_polyline || '', race: a.workout_type === 1,
   }));
   const got = new Set(list.map(a => a.id));
   const saved = { at: Date.now(), list: [...(old?.list || []).filter(a => !got.has(a.id)), ...list], skipped: old ? old.skipped : all.length - runs.length, athlete: S.strava.athlete };
@@ -3462,6 +3710,7 @@ async function stravaDetail(id, needAct) {
 }
 async function loadStravaList(saved, quiet) {
   const tracks = [], have = new Map(S.tracks.filter(t => t.stravaId).map(t => [t.stravaId, t])), removed = new Set(S.removed);
+  const info = Object.fromEntries(saved.list.filter(a => a.race).map(a => [Date.parse(a.start), { race: true, by: 'Strava' }]));
   for (const a of saved.list) {
     if (removed.has(a.id) || (have.get(a.id) && richness(have.get(a.id)))) continue;       // removed by you, or already here in full
     const date = new Date(a.start);
@@ -3479,10 +3728,10 @@ async function loadStravaList(saved, quiet) {
     }
     tracks.push(row);
   }
-  if (!tracks.length) { if (!quiet) setMsg('Up to date with Strava. No new runs.', 'ok'); renderStravaBox(); return; }
+  if (!tracks.length && !(S.all.length && infoChanged(info))) { if (!quiet) setMsg('Up to date with Strava. No new runs.', 'ok'); renderStravaBox(); return; }
   // Checking in the background must not move you off the page you are on
   const place = quiet && { settingsOpen: S.settingsOpen, y: scrollY };
-  const a = await adopt({ tracks, skipped: saved.skipped || 0, label: `Strava · synced ${new Date(saved.at).toLocaleDateString()}` });
+  const a = await adopt({ tracks, info, skipped: saved.skipped || 0, label: `Strava · synced ${new Date(saved.at).toLocaleDateString()}` });
   if (place) { S.settingsOpen = place.settingsOpen; render(); scrollTo(0, place.y); }
   renderStravaBox();
   if (!a.saved || (quiet && !a.added)) return;
@@ -3602,7 +3851,7 @@ async function garminSync({ quiet = false } = {}) {
       acts.push(...page);
       if (page.length < 50) break;
     }
-    const removed = new Set(S.removed);
+    const info = readGarminInfo(acts), removed = new Set(S.removed);
     const have = (at, dist) => S.tracks.some(t => richness(t) === 2 && Math.abs(t.key - at) < 60e3 && (!dist || Math.abs(t.dist - dist) < Math.max(dist, t.dist) * 0.05 + 50))
       || S.removed.some(k => typeof k === 'string' && Math.abs(+k.slice(1) - at) < 60e3);
     const todo = acts.filter(a => { const at = garminStart(a); return /^\d+$/.test(a.activityId) && at > 0 && !removed.has(`g${a.activityId}`) && !have(at, a.distance); });
@@ -3629,10 +3878,10 @@ async function garminSync({ quiet = false } = {}) {
     let vo2days = {};
     try { vo2days = readVO2(await garmin(`/rom/vo2?from=${isoDay(new Date(Math.max(from, now - 179 * 864e5)))}&to=${isoDay(new Date(now))}`)); } catch (e) {}   // nice to have
     S.garmin.at = now; saveGarmin();
-    if (!tracks.length && !Object.keys(vo2days).some(k => S.vo2days[k] !== vo2days[k])) { if (failed) setMsg(`Garmin: ${failed} run${failed === 1 ? '' : 's'} couldn't be read.`, 'err'); else say('Up to date with Garmin. No new runs.'); return; }
+    if (!tracks.length && !(S.all.length && infoChanged(info)) && !Object.keys(vo2days).some(k => S.vo2days[k] !== vo2days[k])) { if (failed) setMsg(`Garmin: ${failed} run${failed === 1 ? '' : 's'} couldn't be read.`, 'err'); else say('Up to date with Garmin. No new runs.'); return; }
     if (!tracks.length && !S.all.length) { say('Garmin has no runs in the last 90 days.'); return; }
     const place = (quiet || !tracks.length) && { settingsOpen: S.settingsOpen, y: scrollY };
-    const a = await adopt({ tracks, skipped, prof, vo2days, label: 'Garmin', openNew: !quiet });
+    const a = await adopt({ tracks, skipped, prof, vo2days, info, label: 'Garmin', openNew: !quiet });
     if (place) { S.settingsOpen = place.settingsOpen; render(); scrollTo(0, place.y); }
     if (!a.saved) return;
     const extra = `${failed ? ` · ${failed} couldn't be read` : ''}${left ? ` · ${left} left, try again in a while` : ''}`;
@@ -3725,15 +3974,16 @@ function addCSV(rows) {
   S.csvRows = S.csvRows.concat(fresh);
 }
 // Returns what changed so the caller can word its message.
-async function adopt({ tracks, csvRows = [], skipped = 0, prof = {}, vo2days = {}, label, replace, openNew }) {
+async function adopt({ tracks, csvRows = [], skipped = 0, prof = {}, vo2days = {}, info = {}, label, replace, openNew }) {
   const first = replace || !S.all.length, before = first ? 0 : S.all.length;
-  if (first) Object.assign(S, { tracks: [], csvRows: [], prof: {}, removed: [], vo2days: {}, skipped, label, range: rangeOf('all'), all: [], L: null, view: null, cur: null, curRun: null });
+  if (first) Object.assign(S, { tracks: [], csvRows: [], prof: {}, removed: [], vo2days: {}, info: {}, racesOnly: false, raceEdit: null, renaming: null, skipped, label, range: rangeOf('all'), all: [], L: null, view: null, cur: null, curRun: null });
   else S.label = 'your runs';
   const newest = S.tracks.length ? S.tracks[S.tracks.length - 1].key : 0;
   const m = mergeTracks(S.tracks, tracks);
   S.tracks = m.tracks;
   addCSV(csvRows);
   S.vo2days = { ...S.vo2days, ...vo2days };
+  for (const k in info) S.info[k] = { ...S.info[k], ...info[k] };
   S.prof = tracks.some(t => t.key > newest) ? { ...S.prof, ...prof } : { ...prof, ...S.prof };
   Object.assign(S, { detail: first ? null : S.detail, sel: null, full: null, settingsOpen: false });
   buildRuns();
@@ -3765,7 +4015,7 @@ async function keepRuns(put, del = [], wipe = false) {
       await IDB.write(rows.map(t => [t.sid, t]), dels);
     }
     S.savedAt = Date.now();
-    await IDB.write([['runs:meta', { v: 2, vo2days: S.vo2days, at: S.savedAt, csvRows: S.csvRows, prof: S.prof, skipped: S.skipped, removed: S.removed }]]);
+    await IDB.write([['runs:meta', { v: 2, info: S.info, vo2days: S.vo2days, at: S.savedAt, csvRows: S.csvRows, prof: S.prof, skipped: S.skipped, removed: S.removed }]]);
     renderSaved();
     return true;
   } catch (e) {
@@ -3804,7 +4054,7 @@ async function loadSaved() {
     if (S.all.length || !meta || !(tracks.length || meta.csvRows.length)) return false;   // files were opened meanwhile, or nothing saved
     if (meta.v < 2) await reanalyze(tracks);
     tracks.sort((a, b) => a.key - b.key);
-    Object.assign(S, { tracks, csvRows: meta.csvRows, prof: meta.prof, skipped: meta.skipped, removed: meta.removed || [], vo2days: meta.vo2days || {}, savedAt: meta.at, label: 'your saved runs' });
+    Object.assign(S, { tracks, csvRows: meta.csvRows, prof: meta.prof, skipped: meta.skipped, removed: meta.removed || [], vo2days: meta.vo2days || {}, info: meta.info || {}, savedAt: meta.at, label: 'your saved runs' });
     buildRuns(); firstRange(); S.L = analyzeLog();
     document.body.classList.add('has-data');
     S.view = 'log';
@@ -3842,7 +4092,9 @@ function renderSaved() {
     : `<p class="note">Your runs are not kept after you close or reload this page.</p>`)
     + `<div class="actions">${keep ? '' : '<button class="btn small go" type="button" data-keep="yes">Keep runs in this browser</button>'}
       ${n ? '<button class="btn small" type="button" data-action="startover">Start over with different files…</button>' : ''}
-      ${keep ? '<button class="btn small" type="button" data-keep="forget">Stop keeping and delete the saved copy</button>' : ''}</div>`;
+      ${keep ? '<button class="btn small" type="button" data-keep="forget">Stop keeping and delete the saved copy</button>' : ''}</div>`
+    + `<p class="note">Run names and race marks are kept in this browser, not in your run files. A backup file keeps them safe and moves them to another browser.</p>
+      <div class="actions"><button class="btn small" type="button" data-action="backup">Back up names, races and settings</button><button class="btn small" type="button" data-action="restore">Restore a backup…</button></div>`;
 }
 
 /* ============================ WIRING ============================ */
@@ -3869,9 +4121,9 @@ async function ingest(fileList, replace) {
     let prof = {}, profAt = 0, skipped = 0, lastErr = null, seen = 0, lastPaint = performance.now();
     // Each file is analyzed as it is unpacked and only runs are kept (as Blobs, which the browser can
     // move to disk), so a many-year export never has to fit in memory at once.
-    let vo2days = {}, vo2Files = 0;
+    let vo2days = {}, vo2Files = 0, info = {};
     const onItem = async item => {
-      if (VO2_FILES.test(item.name)) { vo2Files++; try { const got = readVO2(JSON.parse(new TextDecoder().decode(item.data))); vo2days = /MaxMet/i.test(item.name) ? { ...vo2days, ...got } : { ...got, ...vo2days }; } catch (e) { S.failed++; } return; }
+      if (VO2_FILES.test(item.name)) { vo2Files++; try { const json = JSON.parse(new TextDecoder().decode(item.data)), got = readVO2(json); if (/summarized/i.test(item.name)) Object.assign(info, readGarminInfo(json)); vo2days = /MaxMet/i.test(item.name) ? { ...vo2days, ...got } : { ...got, ...vo2days }; } catch (e) { S.failed++; } return; }
       if (/\.csv$/i.test(item.name)) { csvItems.push(item); return; }
       seen++;
       if (performance.now() - lastPaint > 200) { setMsg(`${tx('⌛ Crunching file', 'Analyzing file')} ${seen.toLocaleString()} · ${tracks.length.toLocaleString()} runs found…`); await tick(); lastPaint = performance.now(); }
@@ -3892,12 +4144,13 @@ async function ingest(fileList, replace) {
       try { csvRows = csvRows.concat(parseCSVLog(new TextDecoder().decode(c.data)).rows); }
       catch (e) { if (!seen && csvItems.length === 1) throw e; }
     }
-    if (!tracks.length && !csvRows.length && !(S.all.length && Object.keys(vo2days).length)) throw lastErr || new Error('No runs found in those files.');
-    const failed = S.failed, a = await adopt({ tracks, csvRows, skipped, prof, vo2days, label: files.length === 1 ? files[0].name : `${files.length} files`, replace, openNew: true });
+    if (!tracks.length && !csvRows.length && !(S.all.length && (Object.keys(vo2days).length || Object.keys(info).length))) throw lastErr || new Error('No runs found in those files.');
+    const failed = S.failed, a = await adopt({ tracks, csvRows, skipped, prof, vo2days, info, label: files.length === 1 ? files[0].name : `${files.length} files`, replace, openNew: true });
     const total = S.all.reduce((s, r) => s + r.dist, 0), bad = failed ? ` · ${failed} file(s) skipped` : '';
     if (a.first) bumpOdo(total);
     if (!a.saved) return;                       // keep the "couldn't save" message on screen
-    if (!a.first) setMsg(a.added ? `Added ${a.added.toLocaleString()} new run${a.added === 1 ? '' : 's'}${a.same ? ` · ${a.same.toLocaleString()} already here` : ''} · ${S.all.length.toLocaleString()} in all${bad}` : `No new runs in there: ${a.same.toLocaleString()} already here${bad}`, 'ok');
+    if (!tracks.length && !csvRows.length) setMsg('Added what Garmin holds about your runs: names and VO2 max.', 'ok');
+    else if (!a.first) setMsg(a.added ? `Added ${a.added.toLocaleString()} new run${a.added === 1 ? '' : 's'}${a.same ? ` · ${a.same.toLocaleString()} already here` : ''} · ${S.all.length.toLocaleString()} in all${bad}` : `No new runs in there: ${a.same.toLocaleString()} already here${bad}`, 'ok');
     else setMsg(S.all.length === 1
       ? tx(`✔ Loaded ${S.label}: ${fmtDist(total)} ${uName()}. Scroll down, dude!`, `Loaded ${S.label} · ${fmtDist(total)} ${uName()}`)
       : tx(`✔ Loaded ${S.all.length} runs (${fmtDist(total, 0)} ${uName()})${rangeNote()}! Scroll down, dude!`, `Loaded ${S.all.length} runs · ${fmtDist(total, 0)} ${uName()}${rangeNote()}${bad}`), 'ok');
@@ -3931,7 +4184,7 @@ async function openRun(idx, initial) {
     if (!initial) savePlace();
     if (S.view !== 'run') { S.runTab = 'overview'; S.full = null; }
     S.fullY = 0;
-    S.view = 'run'; S.sel = null; S.hoverX = null; S.splitTab = 'splits'; S.settingsOpen = false; S.lastKey = r.key;
+    S.view = 'run'; S.renaming = null; S.sel = null; S.hoverX = null; S.splitTab = 'splits'; S.settingsOpen = false; S.lastKey = r.key;
     render();
     if (!initial) toTop();
   } catch (e) { console.error(e); setMsg((e.message || e), 'err'); }
@@ -4049,6 +4302,18 @@ document.addEventListener('click', async ev => {
   else if (act === 'openfiles') $('#file').click();
   else if (act === 'startover') { if (confirm(`Replace all ${S.all.length.toLocaleString()} runs with different files?${S.set.keep ? ' The saved copy will be replaced too.' : ''}`)) $('#fileNew').click(); }
   else if (act === 'removerun') removeRun();
+  else if (act === 'rename') startRename(true);
+  else if (act === 'cancelname') startRename(false);
+  else if (act === 'savename') saveName();
+  else if (act === 'resetname') { S.renaming = null; setNote(S.curRun, { name: null }); }
+  else if (act === 'backup') saveBackup();
+  else if (act === 'restore') $('#fileBackup').click();
+  else if (t.dataset.race) {
+    const r = S.all[+t.dataset.run];
+    if (!r) return;
+    if (t.dataset.race === 'edit') { S.raceEdit = S.raceEdit === r.key ? null : r.key; S.otherDist = null; render(); }
+    else setNote(r, { race: t.dataset.race === 'yes' });
+  } else if (t.dataset.racesonly != null) { S.racesOnly = !!t.dataset.racesonly; S.showAll = false; render(); }
   else if (t.dataset.keep === 'yes') setKeep(true);
   else if (t.dataset.keep === 'no') setKeep(false);
   else if (t.dataset.keep === 'forget') {
@@ -4097,6 +4362,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'rpe') recompute();
+  else if (e.target.dataset.racefield) raceField(e.target);
   else if (e.target.id === 'gaAuto') { S.garmin.auto = e.target.checked; saveGarmin(); }
   else if (e.target.id === 'stAuto') { S.set.autoSync = e.target.checked; LS.set('rom-settings', S.set); }
   else if (e.target.id === 'planSnap') { S.plan.snap = e.target.checked; savePlan(); }
@@ -4116,7 +4382,10 @@ $('#rangeSel').addEventListener('change', e => {
   else setRange(rangeOf(e.target.value));
 });
 ['#rangeFrom', '#rangeTo'].forEach(id => $(id).addEventListener('change', customRange));
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.full) setFull(null); });
+document.addEventListener('keydown', e => {
+  if (e.target.id === 'runName') { if (e.key === 'Enter') saveName(); else if (e.key === 'Escape') startRename(false); return; }
+  if (e.key === 'Escape' && S.full) setFull(null);
+});
 const foldBar = e => e.target.closest('button') || e.target.closest('.win.full') ? null : e.target.closest('[data-fold]');
 document.addEventListener('click', e => { const b = foldBar(e); if (b) toggleFold(b.dataset.fold); });
 document.addEventListener('keydown', e => { const b = foldBar(e); if (b && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleFold(b.dataset.fold); } });
@@ -4134,6 +4403,7 @@ renderStravaBox();
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { TH = null; render(); });
 
 $('#file').addEventListener('change', e => { ingest([...e.target.files]); e.target.value = ''; });
+$('#fileBackup').addEventListener('change', e => { if (e.target.files[0]) restoreBackup(e.target.files[0]); e.target.value = ''; });
 $('#fileNew').addEventListener('change', e => { ingest([...e.target.files], true); e.target.value = ''; });
 const drop = $('#drop');
 ['dragenter', 'dragover'].forEach(n => drop.addEventListener(n, e => { e.preventDefault(); drop.classList.add('over'); }));
