@@ -460,8 +460,17 @@ body.has-full{overflow:hidden}
 .racebox label.check{display:flex; align-items:center; gap:6px; font-weight:600}
 .racebox label.check input{margin:0}
 .racetable small{display:none}
-@media (max-width:520px){ .racetable .d{display:none} .racetable small{display:block; opacity:.7} .racetable th, .racetable td{padding-left:4px; padding-right:4px} :root .racetable td.wrap{min-width:0; white-space:normal} }
-.editbox{margin:0 0 12px; font-size:13px}
+.racetable .medal{margin:0 6px 0 0}
+.thsort{all:unset; cursor:pointer}
+.thsort:focus-visible{outline:2px solid; outline-offset:2px}
+.thsort.phone{display:none; margin-left:10px}
+.racefind{display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; margin:0 0 12px; font-size:13px}
+:root .racefind input.field{width:94px}
+:root .racefind input.field[type=date]{width:158px}
+:root .racefind select.field{width:auto}
+#raceList .count{margin:0 0 8px}
+@media (max-width:520px){ .racetable .d{display:none} .racetable small{display:block; opacity:.7} .thsort.phone{display:inline} .racetable th, .racetable td{padding-left:4px; padding-right:4px} :root .racetable td.wrap{min-width:0; white-space:normal} }
+.editbox{margin:0 0 12px; padding:10px 12px; font-size:13px; border:1px solid #888; border-radius:6px}
 .editbox .note{margin-left:6px}
 .editbox .racebox{margin-top:8px}
 .editbox .racebox .note{margin:0}
@@ -604,7 +613,7 @@ const S = {
   sel: null, hoverX: null, weekMetric: 'dist', splitTab: 'splits', sortKey: 'date', sortDir: -1, showAll: false, odo: 0,
   layout: LS.get('rom-layout', 'tabs'), folds: LS.get('rom-folds', {}), tab: 'runs', runTab: 'overview', settingsOpen: false, scroll: {}, lastKey: null,
   removed: [], savedAt: null, vo2days: {}, vo2cal: 1,
-  notes: LS.get('rom-notes', {}), info: {}, racesOnly: false, renaming: null, raceEdit: null, otherDist: null,
+  notes: LS.get('rom-notes', {}), info: {}, racesOnly: false, renaming: null, raceEdit: null, otherDist: null, raceSort: { key: 'date', dir: -1 }, raceFind: { from: '', to: '', dist: '', tmin: '', tmax: '' },
   garmin: LS.get('rom-garmin', {}),
   all: [], range: { mode: 'all', from: null, to: null }, full: null, fullY: 0,   // all = every loaded run; runs = those inside the date range
 };
@@ -1563,10 +1572,56 @@ function saveName() {
   setNote(run, { name: name === run.ownTitle ? null : name });
 }
 const raceTag = r => r.race ? ' <span class="medal race">Race</span>' : '';
+/* ---------- sorting and choosing races on the Races page ---------- */
+const NO_FIND = () => ({ from: '', to: '', dist: '', tmin: '', tmax: '' });
+// A plain number is minutes. "1:45" is hours and minutes, since no race takes under four minutes.
+function findTime(text) {
+  const v = text.trim();
+  if (!v) return null;
+  if (/^\d+(\.\d+)?$/.test(v)) return v * 60;
+  if (!/^\d{1,3}(:[0-5]?\d){1,2}(\.\d+)?$/.test(v)) return NaN;
+  const p = v.split(':');
+  return p.length === 2 && +p[0] < 4 ? p[0] * 3600 + p[1] * 60 : parseDur(v);
+}
+function raceFindBar(races) {
+  const f = S.raceFind, dists = [...new Set(races.map(r => Math.round(r.race.dist)).concat(f.dist ? +f.dist : []))].sort((a, b) => a - b);
+  const box = (k, label, more) => `<label>${label} <input class="field" data-racefind="${k}" value="${esc(f[k])}" ${more}></label>`;
+  return `<div class="racefind" role="group" aria-label="Choose which races to list">
+    ${box('from', 'From', 'type="date"')}${box('to', 'To', 'type="date"')}
+    <label>Distance <select class="field" data-racefind="dist"><option value="">Any</option>${dists.map(d => `<option value="${d}" ${+f.dist === d ? 'selected' : ''}>${distName(d)}</option>`).join('')}</select></label>
+    ${box('tmin', 'Time from', 'placeholder="h:mm:ss"')}${box('tmax', 'to', 'placeholder="h:mm:ss" aria-label="Time to"')}
+    <button class="btn small" type="button" data-action="racefindclear">Clear</button></div>`;
+}
+const RACE_COLS = { date: ['Date', -1, r => r.date.getTime()], name: ['Name', 1, r => r.title.toLowerCase()], dist: ['Distance', 1, r => Math.round(r.race.dist)],
+  time: ['Time', 1, r => r.race.time], pace: ['Pace', 1, r => r.race.time / r.race.dist] };
+function raceList(L) {
+  const u = uName(), U = uLen(), f = S.raceFind, all = L.list.filter(r => r.race);
+  const lo = findTime(f.tmin), hi = findTime(f.tmax);
+  const races = all.filter(r => (!f.from || dayKey(r.date) >= f.from) && (!f.to || dayKey(r.date) <= f.to) && (!f.dist || Math.round(r.race.dist) === +f.dist)
+    && !(Math.round(r.race.time) < lo) && !(hi > 0 && Math.round(r.race.time) > hi));
+  const { key, dir } = S.raceSort, val = RACE_COLS[key][2];
+  races.sort((a, b) => (val(a) < val(b) ? -1 : val(a) > val(b) ? 1 : 0) * dir || (key === 'dist' ? a.race.time - b.race.time : b.date - a.date));
+  const times = lo > 0 && hi > 0 ? ` from ${fmtDur(lo)} to ${fmtDur(hi)}` : lo > 0 ? ` of ${fmtDur(lo)} or slower` : hi > 0 ? ` of ${fmtDur(hi)} or faster` : '';
+  const count = Number.isNaN(lo) || Number.isNaN(hi) ? 'Enter times as minutes:seconds or hours:minutes:seconds, such as 25:00 or 1:45:00.'
+    : races.length < all.length || times ? `Showing ${races.length} of ${all.length} race${all.length === 1 ? '' : 's'}${times}.` : '';
+  const head = (k, label = RACE_COLS[k][0], cls = '') => `<button class="thsort ${cls}" type="button" data-racesort="${k}">${label}${key === k ? (dir < 0 ? ' ↓' : ' ↑') : ''}</button>`;
+  const sortState = k => key === k ? (dir < 0 ? 'descending' : 'ascending') : 'none';
+  const allTime = new Set(bestRaces(S.all.filter(r => r.race)).values()), editing = S.raceEdit;
+  return `${count ? `<p class="note count" role="status">${count}</p>` : ''}
+    ${races.length ? `<div class="sunk" style="max-height:440px"><table class="racetable"><thead><tr><th class="l d" aria-sort="${sortState('date')}">${head('date')}</th><th class="l" aria-sort="${sortState('name')}">${head('name')}${head('date', 'Date', 'phone')}</th><th class="l" aria-sort="${sortState('dist')}">${head('dist')}</th><th aria-sort="${sortState('time')}">${head('time')}</th><th aria-sort="${sortState('pace')}">${head('pace', `Pace /${u}`)}</th><th class="l"></th></tr></thead><tbody>
+    ${races.map(r => `<tr class="${r.key === editing ? 'cur' : ''}" ${r.hasTrack ? `data-open="${r.idx}" title="Open this run"` : ''}><td class="l d">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}<small>${fmtShortY(r.date)}</small></td><td class="wrap">${distName(r.race.dist)}</td><td>${allTime.has(r) ? medal(1) : ''}${fmtDur(r.race.time)}</td><td>${fmtPace(r.race.time / (r.race.dist / U))}</td><td class="l act">${raceBtn(r, 'edit', r.key === editing ? 'Done' : 'Edit')}</td></tr>`).join('')}</tbody></table></div>`
+    : '<p class="empty">No races match. Change the choices above, or press Clear.</p>'}`;
+}
+function refreshRaceList() { const el = $('#raceList'); if (el && S.L) el.innerHTML = raceList(S.L); }
+function sortRaces(key) {
+  S.raceSort = { key, dir: S.raceSort.key === key ? -S.raceSort.dir : RACE_COLS[key][1] };
+  refreshRaceList();
+  $$(`#raceList [data-racesort="${key}"]`).find(b => b.offsetParent)?.focus({ preventScroll: true });
+}
+const bestRaces = rs => { const m = new Map(); for (const r of rs) { const k = Math.round(r.race.dist), b = m.get(k); if (!b || r.race.time < b.race.time) m.set(k, r); } return m; };
 function racesHTML(L) {
   const u = uName(), U = uLen(), list = [...L.list].reverse(), races = list.filter(r => r.race), maybe = list.filter(r => r.suggest);
-  const best = rs => { const m = new Map(); for (const r of rs) { const k = Math.round(r.race.dist), b = m.get(k); if (!b || r.race.time < b.race.time) m.set(k, r); } return m; };
-  const allTime = new Set(best(S.all.filter(r => r.race)).values()), inRange = [...best(races).values()].sort((a, b) => a.race.dist - b.race.dist);
+  const inRange = [...bestRaces(races).values()].sort((a, b) => a.race.dist - b.race.dist);
   const pace = r => fmtPace(r.race.time / (r.race.dist / U)), open = r => r.hasTrack ? `data-open="${r.idx}" title="Open this run"` : '';
   let h = '';
   if (maybe.length) h += `<div class="subt">${maybe.length === 1 ? '1 run looks' : `${maybe.length} runs look`} like a race</div>
@@ -1575,8 +1630,7 @@ function racesHTML(L) {
   if (!races.length) return h + `<p class="empty">No races marked${S.range.mode === 'all' ? '' : ' in these dates'} yet. ${maybe.length ? 'Answer Yes above, or open' : 'Open'} any run and tick <b>This was a race</b>.</p>`;
   // The editor sits above the table, so a narrow screen never has to scroll sideways to reach it
   const editing = races.find(r => r.key === S.raceEdit);
-  h += `<div class="subt">Your races</div>${editing ? `<div class="editbox"><b>${esc(editing.title)}</b> <span class="note">${fmtShortY(editing.date)}</span>${raceBox(editing)}</div>` : ''}<div class="sunk" style="max-height:440px"><table class="racetable"><thead><tr><th class="l d">Date</th><th class="l">Name</th><th>Distance</th><th>Time</th><th>Pace /${u}</th><th class="l"></th></tr></thead><tbody>
-    ${races.map(r => `<tr class="${r === editing ? 'cur' : ''}" ${open(r)}><td class="l d">${fmtShortY(r.date)}</td><td class="wrap">${esc(r.title)}<small>${fmtShortY(r.date)}</small></td><td class="wrap">${distName(r.race.dist)}</td><td>${fmtDur(r.race.time)}${allTime.has(r) ? medal(1) : ''}</td><td>${pace(r)}</td><td class="l act">${raceBtn(r, 'edit', S.raceEdit === r.key ? 'Done' : 'Edit')}</td></tr>`).join('')}</tbody></table></div>
+  h += `<div class="subt">Your races</div>${raceFindBar(races)}${editing ? `<div class="editbox"><b>Editing ${esc(editing.title)}</b> <span class="note">${fmtShortY(editing.date)}</span>${raceBox(editing)}</div>` : ''}<div id="raceList">${raceList(L)}</div>
     <div class="subt">Best at each distance</div><div class="sunk"><table><thead><tr><th class="l">Distance</th><th>Time</th><th>Pace /${u}</th><th>Date</th></tr></thead><tbody>
     ${inRange.map(r => `<tr ${open(r)}><td class="l">${distName(r.race.dist)}</td><td><b>${fmtDur(r.race.time)}</b></td><td>${pace(r)}</td><td>${fmtShortY(r.date)}</td></tr>`).join('')}</tbody></table></div>
     <p class="note">PR = your fastest marked race at that distance.</p>`;
@@ -3976,7 +4030,7 @@ function addCSV(rows) {
 // Returns what changed so the caller can word its message.
 async function adopt({ tracks, csvRows = [], skipped = 0, prof = {}, vo2days = {}, info = {}, label, replace, openNew }) {
   const first = replace || !S.all.length, before = first ? 0 : S.all.length;
-  if (first) Object.assign(S, { tracks: [], csvRows: [], prof: {}, removed: [], vo2days: {}, info: {}, racesOnly: false, raceEdit: null, renaming: null, skipped, label, range: rangeOf('all'), all: [], L: null, view: null, cur: null, curRun: null });
+  if (first) Object.assign(S, { tracks: [], csvRows: [], prof: {}, removed: [], vo2days: {}, info: {}, racesOnly: false, raceEdit: null, raceFind: NO_FIND(), renaming: null, skipped, label, range: rangeOf('all'), all: [], L: null, view: null, cur: null, curRun: null });
   else S.label = 'your runs';
   const newest = S.tracks.length ? S.tracks[S.tracks.length - 1].key : 0;
   const m = mergeTracks(S.tracks, tracks);
@@ -4307,6 +4361,8 @@ document.addEventListener('click', async ev => {
   else if (act === 'savename') saveName();
   else if (act === 'resetname') { S.renaming = null; setNote(S.curRun, { name: null }); }
   else if (act === 'backup') saveBackup();
+  else if (act === 'racefindclear') { S.raceFind = NO_FIND(); render(); }
+  else if (t.dataset.racesort) sortRaces(t.dataset.racesort);
   else if (act === 'restore') $('#fileBackup').click();
   else if (t.dataset.race) {
     const r = S.all[+t.dataset.run];
@@ -4363,6 +4419,7 @@ document.addEventListener('input', e => {
 document.addEventListener('change', e => {
   if (e.target.id === 'rpe') recompute();
   else if (e.target.dataset.racefield) raceField(e.target);
+  else if (e.target.dataset.racefind) { S.raceFind[e.target.dataset.racefind] = e.target.value; refreshRaceList(); }
   else if (e.target.id === 'gaAuto') { S.garmin.auto = e.target.checked; saveGarmin(); }
   else if (e.target.id === 'stAuto') { S.set.autoSync = e.target.checked; LS.set('rom-settings', S.set); }
   else if (e.target.id === 'planSnap') { S.plan.snap = e.target.checked; savePlan(); }
